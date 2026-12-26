@@ -1,5 +1,6 @@
 import { useState, useMemo } from 'react';
 import { X, Calculator } from 'lucide-react';
+import { Dialog } from './Dialog';
 import { calculateInheritance } from '../utils/inheritance';
 
 interface InheritanceModalProps {
@@ -36,8 +37,8 @@ export function InheritanceModal({ personName, onClose }: InheritanceModalProps)
     new Intl.NumberFormat('ar-EG', { maximumFractionDigits: 0 }).format(Math.round(n));
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+    <Dialog label="حاسبة المواريث الشرعية" onClose={onClose}>
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50/70">
           <div className="flex items-center gap-2.5">
             <Calculator size={18} className="text-[#9a732f]" />
@@ -206,6 +207,6 @@ export function InheritanceModal({ personName, onClose }: InheritanceModalProps)
           </button>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

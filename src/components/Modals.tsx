@@ -13,17 +13,18 @@ import {
 } from '../types/schema';
 import { STATUS_META } from '../data/presets';
 import { generateId } from '../utils/text';
+import { readPhoto } from '../utils/photo';
+import { Dialog } from './Dialog';
 
 /* ---------- Entity Form Modal ---------- */
 interface EntityModalProps {
   entity?: Entity | null;
   preset: WorkspacePreset;
-  allEntities?: Entity[];
   onSave: (entity: Entity) => void;
   onClose: () => void;
 }
 
-export function EntityModal({ entity, preset, allEntities = [], onSave, onClose }: EntityModalProps) {
+export function EntityModal({ entity, preset, onSave, onClose }: EntityModalProps) {
   const [name, setName] = useState(entity?.core.name || '');
   const [nameEn, setNameEn] = useState(entity?.core.nameEn || '');
   const [type, setType] = useState<EntityType>(entity?.core.type || 'person');
@@ -44,17 +45,20 @@ export function EntityModal({ entity, preset, allEntities = [], onSave, onClose 
   const [isKeySlide, setIsKeySlide] = useState(Boolean(entity?.isKeySlide));
   const [slideSummary, setSlideSummary] = useState(entity?.slideSummary || '');
   const [generation, setGeneration] = useState<number>(entity?.generation ?? 1);
-  const [managerId, setManagerId] = useState<string>(entity?.managerId || '');
   const [modeFields, setModeFields] = useState<Record<string, string>>(entity?.modeFields || {});
 
-  const handlePhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const [photoError, setPhotoError] = useState(false);
+
+  const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setPhoto(reader.result);
-    };
-    reader.readAsDataURL(file);
+    try {
+      setPhoto(await readPhoto(file));
+      setPhotoError(false);
+    } catch {
+      setPhotoError(true);
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -83,7 +87,7 @@ export function EntityModal({ entity, preset, allEntities = [], onSave, onClose 
         createdAt: entity?.core.createdAt || new Date().toISOString(),
       },
       identifiers: {
-        ...(entity?.identifiers || {}),
+        ...entity?.identifiers,
         nationalId: nationalId.trim() || undefined,
         passport: passport.trim() || undefined,
         phones,
@@ -97,8 +101,7 @@ export function EntityModal({ entity, preset, allEntities = [], onSave, onClose 
       dynamicRecords: entity?.dynamicRecords || [],
       notes: notes.trim(),
       attachments,
-      treePos: entity?.treePos || { x: 420 + Math.round(Math.random() * 140 - 70), y: 260 + generation * 200 },
-      graphPos: entity?.graphPos || { x: 420 + Math.round(Math.random() * 200 - 100), y: 320 + Math.round(Math.random() * 140 - 70) },
+      pinnedPos: entity?.pinnedPos,
       generation,
       managerId: entity?.managerId,
       isKeySlide,
@@ -108,10 +111,10 @@ export function EntityModal({ entity, preset, allEntities = [], onSave, onClose 
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4">
+    <Dialog label={entity ? `تعديل بيانات: ${entity.core.name}` : `إضافة ${preset.labels.mainEntity} جديد`} onClose={onClose}>
       <form
         onSubmit={handleSubmit}
-        className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+        className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-h-[90vh] flex flex-col overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50/70">
           <h3 className="text-base font-bold text-[#0f1f3d]">
@@ -222,6 +225,9 @@ export function EntityModal({ entity, preset, allEntities = [], onSave, onClose 
               رفع صورة (Base64)
               <input type="file" accept="image/*" onChange={handlePhotoUpload} className="hidden" />
             </label>
+            {photoError && (
+              <span role="alert" className="text-xs text-rose-700">تعذّرت قراءة الصورة. استخدم ملف JPG أو PNG.</span>
+            )}
             {photo && (
               <button
                 type="button"
@@ -422,7 +428,7 @@ export function EntityModal({ entity, preset, allEntities = [], onSave, onClose 
           </button>
         </div>
       </form>
-    </div>
+    </Dialog>
   );
 }
 
@@ -469,17 +475,17 @@ export function RelationModal({
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4">
+    <Dialog label="إضافة صلة قرابة / رابط جديد" onClose={onClose} size="max-w-lg">
       <form
         onSubmit={handleSubmit}
-        className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg overflow-hidden"
+        className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50/70">
           <div className="flex items-center gap-2">
             <Link2 size={17} className="text-[#9a732f]" />
             <h3 className="text-base font-bold text-[#0f1f3d]">إضافة صلة قرابة / رابط جديد</h3>
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70">
+          <button type="button" onClick={onClose} aria-label="إغلاق" className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70">
             <X size={18} />
           </button>
         </div>
@@ -489,7 +495,13 @@ export function RelationModal({
             <span className="text-xs font-semibold text-slate-700 block mb-1">من الكيان</span>
             <select
               value={sourceId}
-              onChange={(e) => setSourceId(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSourceId(next);
+                if (next === targetId) {
+                  setTargetId(entities.find((ent) => ent.core.id !== next)?.core.id || '');
+                }
+              }}
               className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white"
             >
               {entities.map((ent) => (
@@ -601,7 +613,7 @@ export function RelationModal({
           </button>
         </div>
       </form>
-    </div>
+    </Dialog>
   );
 }
 
@@ -664,10 +676,10 @@ export function CaseModal({ caseFile, entities, preset, onSave, onClose }: CaseM
   };
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-4">
+    <Dialog label={caseFile ? `تعديل ${preset.labels.caseSingular}` : `إضافة ${preset.labels.caseSingular} جديد`} onClose={onClose}>
       <form
         onSubmit={handleSubmit}
-        className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+        className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-h-[90vh] flex flex-col overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 bg-slate-50/70">
           <div className="flex items-center gap-2">
@@ -676,7 +688,7 @@ export function CaseModal({ caseFile, entities, preset, onSave, onClose }: CaseM
               {caseFile ? `تعديل ${preset.labels.caseSingular}` : `إضافة ${preset.labels.caseSingular} جديد`}
             </h3>
           </div>
-          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70">
+          <button type="button" onClick={onClose} aria-label="إغلاق" className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-200/70">
             <X size={18} />
           </button>
         </div>
@@ -829,6 +841,6 @@ export function CaseModal({ caseFile, entities, preset, onSave, onClose }: CaseM
           </button>
         </div>
       </form>
-    </div>
+    </Dialog>
   );
 }

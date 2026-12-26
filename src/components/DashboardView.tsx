@@ -62,10 +62,10 @@ export function DashboardView({
         <div className="p-5">
           <div className="text-xs font-semibold text-slate-500">إجمالي {preset.labels.cases}</div>
           <div className="text-3xl font-bold text-[#0f1f3d] tabular-nums mt-2">
-            {nonArchivedCases.length + state.archivedSnapshots.length}
+            {state.cases.length}
           </div>
           <div className="text-xs text-slate-500 mt-1 tabular-nums">
-            {state.archivedSnapshots.length} مؤرشف بالكامل
+            {state.cases.length - nonArchivedCases.length} مؤرشف بالكامل
           </div>
         </div>
         <div className="p-5">

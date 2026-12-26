@@ -26,6 +26,7 @@ interface RelationshipMapProps {
   preset: WorkspacePreset;
   onSelectEntity: (entityId: string) => void;
   onUpdateNodePos: (entityId: string, layout: 'tree' | 'graph', pos: { x: number; y: number }) => void;
+  onResetNodePos: (layout: 'tree' | 'graph') => void;
   onOpenAddEntity: () => void;
   onOpenAddRelation: (sourceId?: string) => void;
   onAutoLinkAll?: (newEdges: RelationEdge[]) => void;
@@ -212,18 +213,9 @@ const GEN_NAMES = [
   'الجيل الخامس',
 ];
 
-const HR_LEVEL_NAMES = [
-  'المستوى الأول · الإدارة التنفيذية العليا',
-  'المستوى الثاني · مديرو الإدارات والقطاعات',
-  'المستوى الثالث · فرق العمل والموظفون',
-  'المستوى الرابع · الدعم والمتدربون',
-  'المستوى الخامس',
-];
-
 function buildUnifiedFamilyMap(
   entities: Entity[],
-  relations: RelationEdge[],
-  isHr = false
+  relations: RelationEdge[]
 ): UnifiedTreeResult {
   const entityMap = new Map(entities.map((e) => [e.core.id, e]));
   const spouseOf = new Map<string, { id: string; edgeId: string; label: string }>();
@@ -478,11 +470,10 @@ function buildUnifiedFamilyMap(
   });
 
   const sortedDepths = Array.from(depthSet).sort((a, b) => a - b);
-  const levelNameList = isHr ? HR_LEVEL_NAMES : GEN_NAMES;
   const generationLevels = sortedDepths.map((depth) => ({
     depth,
     y: 62 + depth * LEVEL_HEIGHT,
-    label: levelNameList[depth] || (isHr ? `المستوى ${depth + 1}` : `الجيل ${depth + 1}`),
+    label: GEN_NAMES[depth] || `الجيل ${depth + 1}`,
   }));
 
   if (!Number.isFinite(minX)) {
@@ -569,6 +560,8 @@ export function RelationshipMap({
   relations,
   preset,
   onSelectEntity,
+  onUpdateNodePos,
+  onResetNodePos,
   onOpenAddEntity,
   onOpenAddRelation,
   onAutoLinkAll,
@@ -581,22 +574,22 @@ export function RelationshipMap({
   const [isPanning, setIsPanning] = useState(false);
   const [presenting, setPresenting] = useState(false);
   const [slideIndex, setSlideIndex] = useState(0);
-  const [dragOverrides, setDragOverrides] = useState<Map<string, { x: number; y: number }>>(new Map());
   const [dragState, setDragState] = useState<{
     id: string;
     startX: number;
     startY: number;
     originX: number;
     originY: number;
-    moved: boolean;
+    pos: { x: number; y: number };
   } | null>(null);
+  /** Read by the click that follows a drag, after dragState is already cleared */
+  const movedRef = useRef(false);
   const [panStart, setPanStart] = useState<{ x: number; y: number; originX: number; originY: number } | null>(null);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.core.id, e])), [entities]);
 
-  const isHr = false;
-  const unified = useMemo(() => buildUnifiedFamilyMap(entities, relations, false), [entities, relations]);
+  const unified = useMemo(() => buildUnifiedFamilyMap(entities, relations), [entities, relations]);
   const graphPositions = useMemo(() => buildFreeNetworkPositions(entities, relations), [entities, relations]);
   const autoLinkEdges = useMemo(
     () => materializeAutoLinks(discoverAllLinks(entities, relations, preset), relations, 'new_pairs'),
@@ -617,11 +610,11 @@ export function RelationshipMap({
     const map = new Map<string, { x: number; y: number }>();
     const base = layoutMode === 'graph' ? graphPositions : unified.positions;
     visibleEntities.forEach((e, idx) => {
-      const override = dragOverrides.get(e.core.id);
-      map.set(e.core.id, override || base.get(e.core.id) || { x: 200 + idx * 200, y: 120 });
+      const dragged = dragState?.id === e.core.id ? dragState.pos : undefined;
+      map.set(e.core.id, dragged || e.pinnedPos?.[layoutMode] || base.get(e.core.id) || { x: 200 + idx * 200, y: 120 });
     });
     return map;
-  }, [visibleEntities, dragOverrides, layoutMode, graphPositions, unified.positions]);
+  }, [visibleEntities, dragState, layoutMode, graphPositions, unified.positions]);
 
   const slides = useMemo(() => {
     const key = visibleEntities.filter((e) => e.isKeySlide);
@@ -656,14 +649,20 @@ export function RelationshipMap({
     });
   }, [visibleEntities.length, nodePositions]);
 
+  const fitRef = useRef(fitToScreen);
   useEffect(() => {
-    const t = setTimeout(fitToScreen, 50);
+    fitRef.current = fitToScreen;
+  });
+  // Not on every position change: the view must hold still while a card is dragged.
+  useEffect(() => {
+    const t = setTimeout(() => fitRef.current(), 50);
     return () => clearTimeout(t);
-  }, [layer, layoutMode, visibleEntities.length, fitToScreen]);
+  }, [layer, layoutMode, visibleEntities.length]);
 
-  const resetTreeLayout = () => {
-    setDragOverrides(new Map());
-    setTimeout(fitToScreen, 60);
+  const hasPinned = visibleEntities.some((e) => e.pinnedPos?.[layoutMode]);
+  const resetLayout = () => {
+    onResetNodePos(layoutMode);
+    setTimeout(() => fitRef.current(), 60);
   };
 
   const flyToEntity = useCallback(
@@ -704,7 +703,7 @@ export function RelationshipMap({
     return () => window.removeEventListener('keydown', onKey);
   }, [presenting, slides.length, fitToScreen]);
 
-  const handleWheel = (e: React.WheelEvent) => {
+  const handleWheel = (e: WheelEvent) => {
     e.preventDefault();
     const el = viewportRef.current;
     if (!el) return;
@@ -722,6 +721,18 @@ export function RelationshipMap({
     });
   };
 
+  const wheelRef = useRef(handleWheel);
+  useEffect(() => {
+    wheelRef.current = handleWheel;
+  });
+  // React registers wheel listeners as passive, where preventDefault() does nothing.
+  useEffect(() => {
+    const el = viewportRef.current;
+    const onWheel = (e: WheelEvent) => wheelRef.current(e);
+    el?.addEventListener('wheel', onWheel, { passive: false });
+    return () => el?.removeEventListener('wheel', onWheel);
+  }, []);
+
   const handlePointerDownCanvas = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest('[data-node-card]')) return;
     setIsPanning(true);
@@ -733,17 +744,16 @@ export function RelationshipMap({
     if (dragState) {
       const dx = (e.clientX - dragState.startX) / zoom;
       const dy = (e.clientY - dragState.startY) / zoom;
-      const moved = Math.abs(e.clientX - dragState.startX) > 4 || Math.abs(e.clientY - dragState.startY) > 4;
-      setDragState((prev) => (prev ? { ...prev, moved } : null));
-      const nextPos = {
-        x: Math.round(dragState.originX + dx),
-        y: Math.round(dragState.originY + dy),
-      };
-      setDragOverrides((prev) => {
-        const copy = new Map(prev);
-        copy.set(dragState.id, nextPos);
-        return copy;
-      });
+      if (Math.abs(e.clientX - dragState.startX) > 4 || Math.abs(e.clientY - dragState.startY) > 4) {
+        movedRef.current = true;
+      }
+      if (movedRef.current) {
+        const pos = {
+          x: Math.round(dragState.originX + dx),
+          y: Math.round(dragState.originY + dy),
+        };
+        setDragState((prev) => (prev ? { ...prev, pos } : null));
+      }
       return;
     }
     if (isPanning && panStart) {
@@ -755,6 +765,7 @@ export function RelationshipMap({
   };
 
   const handlePointerUp = () => {
+    if (dragState && movedRef.current) onUpdateNodePos(dragState.id, layoutMode, dragState.pos);
     setIsPanning(false);
     setPanStart(null);
     setDragState(null);
@@ -948,10 +959,7 @@ export function RelationshipMap({
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
             <button
               type="button"
-              onClick={() => {
-                setLayoutMode('tree');
-                setDragOverrides(new Map());
-              }}
+              onClick={() => setLayoutMode('tree')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 layoutMode === 'tree' ? 'bg-[#0f1f3d] text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -961,10 +969,7 @@ export function RelationshipMap({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setLayoutMode('graph');
-                setDragOverrides(new Map());
-              }}
+              onClick={() => setLayoutMode('graph')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 layoutMode === 'graph' ? 'bg-[#0f1f3d] text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
               }`}
@@ -977,17 +982,12 @@ export function RelationshipMap({
           {/* Layer Filter Segmented Control (Tree mode only) */}
           {layoutMode === 'tree' && (
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {(isHr
-                ? ([
-                    ['all', 'الكل (الهيكل + الروابط)'],
-                    ['family', 'الهيكل التنظيمي فقط'],
-                    ['network', 'المرجعيات والروابط فقط'],
-                  ] as const)
-                : ([
-                    ['all', 'الكل (شجرة + علاقات)'],
-                    ['family', 'العائلة والنسب فقط'],
-                    ['network', 'الروابط والنزاعات فقط'],
-                  ] as const)
+              {(
+                [
+                  ['all', 'الكل (شجرة + علاقات)'],
+                  ['family', 'العائلة والنسب فقط'],
+                  ['network', 'الروابط والنزاعات فقط'],
+                ] as const
               ).map(([id, label]) => (
                 <button
                   key={id}
@@ -1005,10 +1005,10 @@ export function RelationshipMap({
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {dragOverrides.size > 0 && (
+          {hasPinned && (
             <button
               type="button"
-              onClick={resetTreeLayout}
+              onClick={resetLayout}
               className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <LayoutTemplate size={14} />
@@ -1073,7 +1073,6 @@ export function RelationshipMap({
       {/* Unified Spatial Canvas */}
       <div
         ref={viewportRef}
-        onWheel={handleWheel}
         onPointerDown={handlePointerDownCanvas}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -1302,6 +1301,16 @@ export function RelationshipMap({
               <div
                 key={entity.core.id}
                 data-node-card
+                role="button"
+                tabIndex={0}
+                aria-label={`${entity.core.name} — ${entity.core.roleLabel}`}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' && e.key !== ' ') return;
+                  e.preventDefault();
+                  onSelectEntity(entity.core.id);
+                }}
+                onFocus={() => setHoveredId(entity.core.id)}
+                onBlur={() => setHoveredId(null)}
                 dir="rtl"
                 style={{
                   position: 'absolute',
@@ -1317,18 +1326,19 @@ export function RelationshipMap({
                 onMouseLeave={() => setHoveredId(null)}
                 onPointerDown={(e) => {
                   e.stopPropagation();
+                  movedRef.current = false;
                   setDragState({
                     id: entity.core.id,
                     startX: e.clientX,
                     startY: e.clientY,
                     originX: pos.x,
                     originY: pos.y,
-                    moved: false,
+                    pos,
                   });
                 }}
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (!dragState?.moved) {
+                  if (!movedRef.current) {
                     onSelectEntity(entity.core.id);
                   }
                 }}
@@ -1378,25 +1388,23 @@ export function RelationshipMap({
         {/* Crisp Color-Coded Legend */}
         <div
           dir="rtl"
-          className="hidden md:flex items-center gap-3.5 px-3.5 py-2 rounded-lg bg-white/95 backdrop-blur-sm border border-slate-200 shadow-sm text-[11px] text-slate-700 font-medium absolute bottom-4 start-4 z-10 pointer-events-none"
+          className="hidden md:flex items-center gap-3.5 px-3.5 py-2 rounded-lg bg-white/95 backdrop-blur-sm border border-slate-200 shadow-sm text-[11px] text-slate-700 font-medium absolute bottom-4 left-4 z-10 pointer-events-none"
         >
           <span className="flex items-center gap-1.5">
             <span className="w-4 h-[2.5px] bg-[#0f1f3d] inline-block" />
-            {isHr ? 'تبعية إدارية' : 'نسب مباشر'}
+            نسب مباشر
           </span>
-          {!isHr && (
-            <span className="flex items-center gap-1.5">
-              <span className="w-4 h-[4px] border-t border-b border-[#b48a3e] inline-block" />
-              زواج
-            </span>
-          )}
+          <span className="flex items-center gap-1.5">
+            <span className="w-4 h-[4px] border-t border-b border-[#b48a3e] inline-block" />
+            زواج
+          </span>
           <span className="flex items-center gap-1.5">
             <span className="w-4 h-0.5 border-t-2 border-dashed border-[#be123c] inline-block" />
-            {isHr ? 'إنذار / تعارض' : 'نزاع / خصومة'}
+            نزاع / خصومة
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-4 h-0.5 border-t-2 border-dashed border-[#b45309] inline-block" />
-            {isHr ? 'مرجعية / تواصل مشترك' : 'مشتبه / غير مؤكد'}
+            مشتبه / غير مؤكد
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-4 h-[2px] bg-[#1e40af] inline-block" />

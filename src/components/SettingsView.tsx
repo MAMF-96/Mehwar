@@ -1,28 +1,55 @@
-import { useState, ChangeEvent } from 'react';
-import { Download, Upload, RotateCcw, Sliders, KeyRound } from 'lucide-react';
+import { useState, ChangeEvent, FormEvent } from 'react';
+import { Download, Upload, RotateCcw, Sliders, KeyRound, FilePlus } from 'lucide-react';
 import { AppState, WorkspacePreset } from '../types/schema';
-import { verifyAdminPassword, hashPasswordSync } from '../utils/auth';
+import { passwordProblem } from '../utils/auth';
+import { normalizeState } from '../utils/migrate';
+import { VaultSession } from '../utils/session';
+import { parseBackup, unlockVault, VaultRecord, WrongPasswordError } from '../utils/vault';
+import { ConfirmDialog, Dialog } from './Dialog';
 
 interface SettingsViewProps {
   state: AppState;
+  session: VaultSession;
+  demoState: AppState;
+  emptyState: AppState;
   onUpdateCustomPreset: (preset: WorkspacePreset) => void;
-  onRestoreState: (next: AppState) => void;
-  onResetSampleData: () => void;
-  onChangeAdminPassword: (newHash: string) => void;
+  onReplaceState: (next: AppState, action: string, details: string) => void;
+  onAudit: (action: string, details: string) => void;
   onOpenSetupWizard: () => void;
 }
 
+interface Replacement {
+  next: AppState;
+  action: string;
+  label: string;
+}
+
+const describe = (s: AppState) =>
+  `${s.entities.length} كيان، ${s.cases.length} ملف، ${s.archivedSnapshots.length} لقطة أرشيف`;
+
+const splitTags = (text: string) =>
+  text
+    .split(/[,،]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
 export function SettingsView({
   state,
+  session,
+  demoState,
+  emptyState,
   onUpdateCustomPreset,
-  onRestoreState,
-  onResetSampleData,
-  onChangeAdminPassword,
+  onReplaceState,
+  onAudit,
   onOpenSetupWizard,
 }: SettingsViewProps) {
   const [draft, setDraft] = useState<WorkspacePreset>(state.customPreset);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [tagsText, setTagsText] = useState(state.customPreset.relationSuggestions.join('، '));
+  const [status, setStatus] = useState<{ text: string; failed?: boolean } | null>(null);
+  const [replacement, setReplacement] = useState<Replacement | null>(null);
+  const [lockedBackup, setLockedBackup] = useState<VaultRecord | null>(null);
+  const [backupPwd, setBackupPwd] = useState('');
+  const [backupError, setBackupError] = useState<string | null>(null);
 
   // Admin password change state
   const [currentPwd, setCurrentPwd] = useState('');
@@ -30,65 +57,96 @@ export function SettingsView({
   const [confirmPwd, setConfirmPwd] = useState('');
   const [pwdError, setPwdError] = useState<string | null>(null);
   const [pwdSuccess, setPwdSuccess] = useState<string | null>(null);
+  const [pwdBusy, setPwdBusy] = useState(false);
 
-  const handlePasswordChange = (e: React.FormEvent) => {
+  const showPreset = (preset: WorkspacePreset) => {
+    setDraft(preset);
+    setTagsText(preset.relationSuggestions.join('، '));
+  };
+
+  const handlePasswordChange = async (e: FormEvent) => {
     e.preventDefault();
-    setPwdError(null);
     setPwdSuccess(null);
-    if (!verifyAdminPassword(currentPwd, state.adminPasswordHash)) {
-      setPwdError('كلمة المرور الحالية غير صحيحة.');
-      return;
+    const problem = passwordProblem(newPwd, confirmPwd);
+    setPwdError(problem);
+    if (problem) return;
+    setPwdBusy(true);
+    try {
+      await session.changePassword(currentPwd, newPwd);
+      onAudit('تغيير كلمة مرور المدير', 'تم تحديث كلمة المرور بنجاح.');
+      setCurrentPwd('');
+      setNewPwd('');
+      setConfirmPwd('');
+      setPwdSuccess('تم تحديث كلمة المرور. النسخ الاحتياطية السابقة ما زالت تُفتح بالكلمة القديمة.');
+    } catch (err) {
+      setPwdError(
+        err instanceof WrongPasswordError ? 'كلمة المرور الحالية غير صحيحة.' : `لم تتغير كلمة المرور: ${String(err)}`
+      );
+    } finally {
+      setPwdBusy(false);
     }
-    if (newPwd.trim().length < 4) {
-      setPwdError('يجب أن تكون كلمة المرور الجديدة 4 أحرف أو أرقام على الأقل.');
-      return;
-    }
-    if (newPwd !== confirmPwd) {
-      setPwdError('تأكيد كلمة المرور الجديدة غير متطابق.');
-      return;
-    }
-    onChangeAdminPassword(hashPasswordSync(newPwd));
-    setCurrentPwd('');
-    setNewPwd('');
-    setConfirmPwd('');
-    setPwdSuccess('تم تحديث كلمة مرور المدير بنجاح.');
   };
 
-  const handleExport = () => {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `mihwar-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    setStatusMessage('تم تصدير النسخة الاحتياطية بنجاح (JSON).');
+  const handleExport = async () => {
+    try {
+      const blob = new Blob([await session.exportBackup(state)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mihwar-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      onAudit('تصدير نسخة احتياطية', describe(state));
+      setStatus({ text: 'تم تصدير نسخة مشفرة. تُفتح بكلمة مرور المدير الحالية.' });
+    } catch (err) {
+      setStatus({ text: `تعذّر تصدير النسخة: ${String(err)}`, failed: true });
+    }
   };
 
-  const handleImport = (e: ChangeEvent<HTMLInputElement>) => {
+  const askToRestore = (raw: unknown) =>
+    setReplacement({
+      next: normalizeState(raw),
+      action: 'استعادة نسخة احتياطية',
+      label: 'استعادة النسخة',
+    });
+
+  const handleImport = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result)) as AppState;
-        if (parsed && Array.isArray(parsed.entities) && Array.isArray(parsed.cases)) {
-          onRestoreState(parsed);
-          setStatusMessage('تم استعادة النسخة الاحتياطية بنجاح.');
-        } else {
-          setStatusMessage('ملف النسخة الاحتياطية غير صالح.');
-        }
-      } catch {
-        setStatusMessage('تعذّر قراءة ملف JSON.');
+    setStatus(null);
+    try {
+      const parsed: unknown = JSON.parse(await file.text());
+      const encrypted = parseBackup(parsed);
+      if (encrypted) {
+        setBackupPwd('');
+        setBackupError(null);
+        setLockedBackup(encrypted);
+      } else {
+        askToRestore(parsed);
       }
-    };
-    reader.readAsText(file, 'utf-8');
+    } catch (err) {
+      setStatus({ text: `ملف النسخة الاحتياطية غير صالح: ${err instanceof Error ? err.message : ''}`, failed: true });
+    }
   };
 
-  const handleSaveCustom = (e: React.FormEvent) => {
+  const handleUnlockBackup = async (e: FormEvent) => {
     e.preventDefault();
-    onUpdateCustomPreset(draft);
-    setStatusMessage('تم حفظ إعدادات الوضع المخصص.');
+    if (!lockedBackup) return;
+    try {
+      askToRestore((await unlockVault(lockedBackup, backupPwd)).state);
+      setLockedBackup(null);
+    } catch (err) {
+      setBackupError(err instanceof WrongPasswordError ? 'كلمة المرور غير صحيحة.' : `الملف تالف: ${String(err)}`);
+    }
+  };
+
+  const handleSaveCustom = (e: FormEvent) => {
+    e.preventDefault();
+    const saved = { ...draft, relationSuggestions: splitTags(tagsText) };
+    onUpdateCustomPreset(saved);
+    showPreset(saved);
+    setStatus({ text: 'تم حفظ إعدادات الوضع المخصص.' });
   };
 
   return (
@@ -96,13 +154,20 @@ export function SettingsView({
       <div className="pb-5 border-b border-slate-200">
         <h1 className="text-2xl font-bold text-[#0f1f3d]">الإعدادات والنسخ الاحتياطي</h1>
         <p className="text-sm text-slate-600 mt-1">
-          جميع البيانات محفوظة محلياً دون اتصال عبر IndexedDB مع نسخة احتياطية فورية في localStorage.
+          البيانات مشفّرة ومحفوظة في هذا المتصفح على هذا الجهاز فقط. مسح بيانات المتصفح يحذفها، فاحتفظ بنسخة احتياطية حديثة.
         </p>
       </div>
 
-      {statusMessage && (
-        <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-sm text-emerald-900">
-          {statusMessage}
+      {status && (
+        <div
+          role="status"
+          className={`p-3.5 border rounded-xl text-sm ${
+            status.failed
+              ? 'bg-rose-50 border-rose-200 text-rose-800'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          }`}
+        >
+          {status.text}
         </div>
       )}
 
@@ -117,7 +182,7 @@ export function SettingsView({
         </p>
 
         {pwdError && (
-          <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-semibold text-rose-800">
+          <div role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-semibold text-rose-800">
             {pwdError}
           </div>
         )}
@@ -160,7 +225,8 @@ export function SettingsView({
         <div className="flex justify-end">
           <button
             type="submit"
-            className="px-5 py-2 text-xs font-bold text-white bg-[#0f1f3d] hover:bg-[#172d54] rounded-lg"
+            disabled={pwdBusy}
+            className="disabled:opacity-60 px-5 py-2 text-xs font-bold text-white bg-[#0f1f3d] hover:bg-[#172d54] rounded-lg"
           >
             تحديث كلمة المرور
           </button>
@@ -173,11 +239,11 @@ export function SettingsView({
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
-            onClick={handleExport}
+            onClick={() => void handleExport()}
             className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#0f1f3d] hover:bg-[#172d54] rounded-lg"
           >
             <Download size={15} />
-            تصدير نسخة احتياطية (JSON)
+            تصدير نسخة احتياطية مشفرة
           </button>
 
           <label className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-[#0f1f3d] bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer">
@@ -186,37 +252,22 @@ export function SettingsView({
             <input type="file" accept=".json" onChange={handleImport} className="hidden" />
           </label>
 
-          {!confirmReset ? (
-            <button
-              type="button"
-              onClick={() => setConfirmReset(true)}
-              className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg"
-            >
-              <RotateCcw size={15} />
-              إعادة البيانات التجريبية
-            </button>
-          ) : (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onResetSampleData();
-                  setConfirmReset(false);
-                  setStatusMessage('تمت استعادة البيانات المصرية التجريبية الافتراضية.');
-                }}
-                className="px-3.5 py-2 text-xs font-semibold text-white bg-rose-700 rounded-lg"
-              >
-                تأكيد إعادة الضبط
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmReset(false)}
-                className="px-3 py-2 text-xs text-slate-600 hover:bg-slate-100 rounded-lg"
-              >
-                إلغاء
-              </button>
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={() => setReplacement({ next: demoState, action: 'تحميل البيانات التجريبية', label: 'تحميل البيانات التجريبية' })}
+            className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg"
+          >
+            <RotateCcw size={15} />
+            إعادة البيانات التجريبية
+          </button>
+          <button
+            type="button"
+            onClick={() => setReplacement({ next: emptyState, action: 'مسح كل البيانات', label: 'مسح كل البيانات' })}
+            className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg"
+          >
+            <FilePlus size={15} />
+            بدء قاعدة فارغة
+          </button>
         </div>
       </section>
 
@@ -292,16 +343,8 @@ export function SettingsView({
           </span>
           <input
             type="text"
-            value={draft.relationSuggestions.join('، ')}
-            onChange={(e) =>
-              setDraft({
-                ...draft,
-                relationSuggestions: e.target.value
-                  .split(/[,،]+/)
-                  .map((s) => s.trim())
-                  .filter(Boolean),
-              })
-            }
+            value={tagsText}
+            onChange={(e) => setTagsText(e.target.value)}
             className="w-full h-9 px-3 rounded-lg border border-slate-300 text-sm"
           />
         </label>
@@ -315,6 +358,58 @@ export function SettingsView({
           </button>
         </div>
       </form>
+
+      {lockedBackup && (
+        <Dialog label="كلمة مرور النسخة الاحتياطية" onClose={() => setLockedBackup(null)} size="max-w-md">
+          <form onSubmit={handleUnlockBackup} className="bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 space-y-4">
+            <label className="block">
+              <span className="text-sm font-bold text-[#0f1f3d] block mb-1">كلمة مرور النسخة الاحتياطية</span>
+              <span className="text-xs text-slate-600 block mb-2">كلمة مرور المدير وقت تصدير هذه النسخة.</span>
+              <input
+                type="password"
+                required
+                autoFocus
+                autoComplete="off"
+                value={backupPwd}
+                onChange={(e) => setBackupPwd(e.target.value)}
+                className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
+              />
+            </label>
+            {backupError && (
+              <p role="alert" className="text-xs font-semibold text-rose-700">
+                {backupError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setLockedBackup(null)}
+                className="px-4 py-2 text-sm text-slate-700 hover:bg-slate-200/70 rounded-lg"
+              >
+                إلغاء
+              </button>
+              <button type="submit" className="px-5 py-2 text-sm font-semibold text-white bg-[#0f1f3d] rounded-lg">
+                فتح النسخة
+              </button>
+            </div>
+          </form>
+        </Dialog>
+      )}
+
+      {replacement && (
+        <ConfirmDialog
+          title={`${replacement.label}؟`}
+          message={`سيُستبدل كل ما هو موجود الآن (${describe(state)}) بـ (${describe(replacement.next)}). لا يمكن التراجع إلا من نسخة احتياطية.`}
+          confirmLabel={replacement.label}
+          onConfirm={() => {
+            onReplaceState(replacement.next, replacement.action, describe(replacement.next));
+            showPreset(replacement.next.customPreset);
+            setStatus({ text: `تم: ${replacement.label} (${describe(replacement.next)}).` });
+            setReplacement(null);
+          }}
+          onClose={() => setReplacement(null)}
+        />
+      )}
     </div>
   );
 }

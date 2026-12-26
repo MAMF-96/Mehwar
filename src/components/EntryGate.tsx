@@ -1,9 +1,11 @@
 import { useState, FormEvent } from 'react';
+import { WrongPasswordError } from '../utils/vault';
 import { FilePlus2, Lock, ShieldCheck, ArrowLeft, Eye, EyeOff } from 'lucide-react';
 
 interface EntryGateProps {
   onEnterDataEntry: () => void;
-  onAdminLogin: (password: string) => boolean;
+  /** Rejects with WrongPasswordError when the password is wrong */
+  onAdminLogin: (password: string) => Promise<void>;
 }
 
 export function EntryGate({ onEnterDataEntry, onAdminLogin }: EntryGateProps) {
@@ -11,17 +13,25 @@ export function EntryGate({ onEnterDataEntry, onAdminLogin }: EntryGateProps) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!password.trim()) {
       setError('يرجى إدخال كلمة مرور المدير.');
       return;
     }
-    const ok = onAdminLogin(password);
-    if (!ok) {
-      setError('كلمة المرور غير صحيحة. حاول مرة أخرى.');
-      setPassword('');
+    setBusy(true);
+    try {
+      await onAdminLogin(password);
+    } catch (err) {
+      setBusy(false);
+      if (err instanceof WrongPasswordError) {
+        setError('كلمة المرور غير صحيحة. حاول مرة أخرى.');
+        setPassword('');
+      } else {
+        setError(`تعذّر فتح البيانات: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   };
 
@@ -38,7 +48,7 @@ export function EntryGate({ onEnterDataEntry, onAdminLogin }: EntryGateProps) {
         </div>
         <div className="flex items-center gap-1.5 text-xs text-slate-500">
           <ShieldCheck size={15} className="text-[#9a732f]" />
-          <span>حفظ محلي محمي</span>
+          <span>بيانات مشفّرة على هذا الجهاز فقط</span>
         </div>
       </div>
 
@@ -109,6 +119,8 @@ export function EntryGate({ onEnterDataEntry, onAdminLogin }: EntryGateProps) {
                       if (error) setError(null);
                     }}
                     placeholder="كلمة مرور المدير"
+                    aria-label="كلمة مرور المدير"
+                    autoComplete="current-password"
                     autoFocus
                     className="w-full h-10 ps-3 pe-9 rounded-lg bg-white/10 border border-white/20 text-white placeholder:text-slate-400 text-sm focus:outline-none focus:border-[#c8a256]"
                   />
@@ -122,14 +134,15 @@ export function EntryGate({ onEnterDataEntry, onAdminLogin }: EntryGateProps) {
                   </button>
                 </div>
 
-                {error && <p className="text-xs text-rose-300 font-medium">{error}</p>}
+                {error && <p role="alert" className="text-xs text-rose-300 font-medium">{error}</p>}
 
                 <div className="flex items-center gap-2">
                   <button
                     type="submit"
-                    className="flex-1 h-9 rounded-lg bg-[#b48a3e] hover:bg-[#9a732f] text-white text-xs font-bold transition-colors"
+                    disabled={busy}
+                    className="disabled:opacity-60 flex-1 h-9 rounded-lg bg-[#b48a3e] hover:bg-[#9a732f] text-white text-xs font-bold transition-colors"
                   >
-                    تأكيد الدخول
+                    {busy ? 'جارٍ فك التشفير...' : 'تأكيد الدخول'}
                   </button>
                   <button
                     type="button"
@@ -143,9 +156,6 @@ export function EntryGate({ onEnterDataEntry, onAdminLogin }: EntryGateProps) {
                     إلغاء
                   </button>
                 </div>
-                <p className="text-[11px] text-slate-400 tabular-nums">
-                  كلمة المرور الافتراضية للتجربة: <span className="font-mono text-[#c8a256]">admin123</span>
-                </p>
               </form>
             )}
           </div>

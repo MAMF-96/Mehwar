@@ -3,7 +3,7 @@ import { CORE_IDENTIFIER_OPTIONS } from '../data/presets';
 import { normalizeText, compactValue, generateId } from './text';
 
 /** A value shared by more entities than this (a city, a department) says nothing about a link. */
-const MAX_SHARED_ENTITIES = 25;
+export const MAX_SHARED_ENTITIES = 25;
 
 export interface DiscoveredFieldEntry {
   fieldKey: string;
@@ -96,7 +96,7 @@ const KNOWN_MODE_FIELD_LABELS: Record<string, string> = {
   contractType: 'نوع العقد',
 };
 
-function canonicalizeValue(raw: string): string {
+export function canonicalizeValue(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   // Normalize phone numbers & dense numeric codes by stripping separators

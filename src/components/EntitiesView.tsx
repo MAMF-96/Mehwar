@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useDeferredValue, useState, useMemo } from 'react';
 import { Plus, Search, Pencil, Trash2, Eye, Sparkles } from 'lucide-react';
 import { Entity, EntityType, RelationEdge, WorkspacePreset } from '../types/schema';
 import { STATUS_META } from '../data/presets';
@@ -13,8 +13,10 @@ interface EntitiesViewProps {
   onSelectEntity: (id: string) => void;
   onAddEntity: () => void;
   onEditEntity: (entity: Entity) => void;
-  onDeleteEntity: (id: string) => void;
+  onDeleteEntity: (entity: Entity) => void;
 }
+
+const PAGE_SIZE = 100;
 
 export function EntitiesView({
   entities,
@@ -27,6 +29,8 @@ export function EntitiesView({
 }: EntitiesViewProps) {
   const [filterType, setFilterType] = useState<'all' | EntityType>('all');
   const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const deferredSearch = useDeferredValue(search);
 
   const autoLinkCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -38,7 +42,7 @@ export function EntitiesView({
   }, [entities, relations, preset]);
 
   const filtered = useMemo(() => {
-    const q = normalizeText(search);
+    const q = normalizeText(deferredSearch);
     return entities.filter((e) => {
       if (filterType !== 'all' && e.core.type !== filterType) return false;
       if (!q) return true;
@@ -52,7 +56,7 @@ export function EntitiesView({
       const hay = `${e.core.name} ${e.core.nameEn || ''} ${e.core.roleLabel} ${idText} ${modeText} ${dynText} ${e.notes || ''}`;
       return normalizeText(hay).includes(q);
     });
-  }, [entities, filterType, search]);
+  }, [entities, filterType, deferredSearch]);
 
   return (
     <div className="space-y-6">
@@ -105,7 +109,11 @@ export function EntitiesView({
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setLimit(PAGE_SIZE);
+            }}
+            aria-label="تصفية الكيانات"
             placeholder="تصفية بالاسم أو الرقم القومي أو الهاتف..."
             className="w-full h-9 ps-9 pe-3 rounded-lg border border-slate-200 bg-white text-sm"
           />
@@ -134,7 +142,7 @@ export function EntitiesView({
                 </td>
               </tr>
             ) : (
-              filtered.map((ent) => {
+              filtered.slice(0, limit).map((ent) => {
                 const st = STATUS_META[ent.core.status] || STATUS_META.active;
                 const linkCount = autoLinkCounts.get(ent.core.id) || 0;
                 return (
@@ -186,7 +194,7 @@ export function EntitiesView({
                         <button
                           type="button"
                           onClick={() => onSelectEntity(ent.core.id)}
-                          title="فتح وضع التركيز"
+                          title="فتح وضع التركيز" aria-label="فتح وضع التركيز"
                           className="p-1.5 text-slate-500 hover:text-[#0f1f3d] hover:bg-slate-100 rounded-md"
                         >
                           <Eye size={15} />
@@ -194,15 +202,15 @@ export function EntitiesView({
                         <button
                           type="button"
                           onClick={() => onEditEntity(ent)}
-                          title="تعديل"
+                          title="تعديل" aria-label="تعديل"
                           className="p-1.5 text-slate-500 hover:text-[#0f1f3d] hover:bg-slate-100 rounded-md"
                         >
                           <Pencil size={15} />
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDeleteEntity(ent.core.id)}
-                          title="حذف"
+                          onClick={() => onDeleteEntity(ent)}
+                          title="حذف" aria-label="حذف"
                           className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md"
                         >
                           <Trash2 size={15} />
@@ -215,6 +223,15 @@ export function EntitiesView({
             )}
           </tbody>
         </table>
+        {filtered.length > limit && (
+          <button
+            type="button"
+            onClick={() => setLimit((n) => n + PAGE_SIZE)}
+            className="w-full py-3 border-t border-slate-200 text-xs font-semibold text-[#9a732f] hover:bg-slate-50"
+          >
+            عرض المزيد (يظهر {limit} من {filtered.length})
+          </button>
+        )}
       </div>
     </div>
   );

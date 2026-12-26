@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useDeferredValue, useState, useRef, useEffect, useMemo } from 'react';
 import { Search, X, Clock, Pin, FolderOpen, Archive, User, CornerDownLeft } from 'lucide-react';
 import { Entity, CaseFile, ArchivedSnapshot, SearchHistoryItem, WorkspacePreset } from '../types/schema';
 import { normalizeText, highlightQuery, formatDateAr } from '../utils/text';
@@ -19,6 +19,9 @@ interface GlobalSearchProps {
   externalQuery?: string;
   onClearExternalQuery?: () => void;
 }
+
+/** Rows shown per tab; the tab itself shows the full count */
+const MAX_ROWS = 100;
 
 type ResultTab = 'entities' | 'cases' | 'archive';
 
@@ -55,6 +58,7 @@ export function GlobalSearch({
   onClearExternalQuery,
 }: GlobalSearchProps) {
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<ResultTab>('entities');
   const containerRef = useRef<HTMLDivElement>(null);
@@ -94,7 +98,7 @@ export function GlobalSearch({
   }, [open]);
 
   const results = useMemo(() => {
-    const norm = normalizeText(query);
+    const norm = normalizeText(deferredQuery);
     if (!norm) {
       return {
         entities: [] as Array<{ entity: Entity; matchedIn: string; snippet: string }>,
@@ -196,7 +200,7 @@ export function GlobalSearch({
     });
 
     return { entities: matchedEntities, cases: matchedCases, archive: matchedArchive };
-  }, [query, entities, cases, archivedSnapshots, preset]);
+  }, [deferredQuery, entities, cases, archivedSnapshots, preset]);
 
   const totalCount = results.entities.length + results.cases.length + results.archive.length;
 
@@ -227,6 +231,7 @@ export function GlobalSearch({
           type="text"
           value={query}
           onFocus={() => setOpen(true)}
+          aria-label="البحث العميق"
           onChange={(e) => {
             setQuery(e.target.value);
             setOpen(true);
@@ -358,7 +363,7 @@ export function GlobalSearch({
                     <p className="py-6 text-center text-xs text-slate-400">لا توجد مطابقات ضمن الأشخاص</p>
                   ) : (
                     <ul className="divide-y divide-slate-100">
-                      {results.entities.map(({ entity, matchedIn, snippet }) => (
+                      {results.entities.slice(0, MAX_ROWS).map(({ entity, matchedIn, snippet }) => (
                         <li key={entity.core.id}>
                           <button
                             type="button"
@@ -391,7 +396,7 @@ export function GlobalSearch({
                     <p className="py-6 text-center text-xs text-slate-400">لا توجد مطابقات ضمن القضايا الحالية</p>
                   ) : (
                     <ul className="divide-y divide-slate-100">
-                      {results.cases.map(({ item, snippet }) => (
+                      {results.cases.slice(0, MAX_ROWS).map(({ item, snippet }) => (
                         <li key={item.id}>
                           <button
                             type="button"
@@ -417,7 +422,7 @@ export function GlobalSearch({
                   <p className="py-6 text-center text-xs text-slate-400">لا توجد مطابقات داخل الأرشيف</p>
                 ) : (
                   <ul className="divide-y divide-slate-100">
-                    {results.archive.map(({ snap, snippet }) => (
+                    {results.archive.slice(0, MAX_ROWS).map(({ snap, snippet }) => (
                       <li key={snap.id}>
                         <button
                           type="button"
@@ -438,6 +443,11 @@ export function GlobalSearch({
                       </li>
                     ))}
                   </ul>
+                )}
+                {results[activeTab].length > MAX_ROWS && (
+                  <p className="py-3 text-center text-xs text-slate-500">
+                    تظهر أول {MAX_ROWS} نتيجة. أضف كلمة لتضييق البحث.
+                  </p>
                 )}
               </div>
               <div className="px-3 py-2 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between text-[11px] text-slate-500">

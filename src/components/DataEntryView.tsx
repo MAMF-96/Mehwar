@@ -13,8 +13,10 @@ import {
   ChevronDown,
   ChevronUp,
 } from 'lucide-react';
-import { Entity, EntityType, WorkspaceDomain, WorkspacePreset } from '../types/schema';
+import { Entity, EntityType, ModificationRequest, PendingEntry, WorkspacePreset } from '../types/schema';
 import { generateId } from '../utils/text';
+import { readPhoto } from '../utils/photo';
+import { Dialog } from './Dialog';
 
 interface ExtraField {
   id: string;
@@ -24,16 +26,10 @@ interface ExtraField {
 
 interface DataEntryViewProps {
   preset: WorkspacePreset;
-  onSubmitEntry: (payload: { entity: Entity; submittedBy: string }) => string;
-  onSubmitModRequest: (payload: {
-    referenceId: string;
-    fieldKey: string;
-    fieldLabel: string;
-    requestedValue: string;
-    reason: string;
-    domain: WorkspaceDomain;
-    submittedBy: string;
-  }) => { ok: boolean; matchedName?: string };
+  /** Reference number the next new entry gets */
+  nextReference: string;
+  onSubmitEntry: (entry: PendingEntry) => Promise<void>;
+  onSubmitModRequest: (request: ModificationRequest) => Promise<void>;
   onExit: () => void;
 }
 
@@ -49,6 +45,7 @@ const MOD_FIELD_OPTIONS = [
 
 export function DataEntryView({
   preset,
+  nextReference,
   onSubmitEntry,
   onSubmitModRequest,
   onExit,
@@ -83,6 +80,7 @@ export function DataEntryView({
   const [lastRefId, setLastRefId] = useState<string | null>(null);
   const [copiedRef, setCopiedRef] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
 
   // Modification request modal state
   const [modOpen, setModOpen] = useState(false);
@@ -93,14 +91,15 @@ export function DataEntryView({
   const [modError, setModError] = useState<string | null>(null);
   const [modSuccess, setModSuccess] = useState<string | null>(null);
 
-  const handlePhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+  const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setPhoto(reader.result);
-    };
-    reader.readAsDataURL(file);
+    try {
+      setPhoto(await readPhoto(file));
+    } catch {
+      setFormError('تعذّرت قراءة الصورة. استخدم ملف JPG أو PNG.');
+    }
   };
 
   const resetForm = () => {
@@ -124,7 +123,7 @@ export function DataEntryView({
     setFormError(null);
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
       setFormError('يرجى إدخال الاسم الكامل قبل الحفظ.');
@@ -169,7 +168,7 @@ export function DataEntryView({
         address: address.trim() || undefined,
         birthDate: birthDate || undefined,
         motherName: motherName.trim() || undefined,
-        code: code.trim() || undefined,
+        code: code.trim() || nextReference,
       },
       modeFields: Object.fromEntries(
         Object.entries(modeFields).filter(([, v]) => v && v.trim())
@@ -190,13 +189,27 @@ export function DataEntryView({
       generation: 2,
     };
 
-    const refId = onSubmitEntry({
-      entity,
-      submittedBy: submittedBy.trim() || 'موظف إدخال البيانات',
-    });
+    setBusy(true);
+    try {
+      await onSubmitEntry({
+        id: generateId('pend'),
+        referenceId: nextReference,
+        domain: 'default',
+        workspaceMode: 'custom',
+        submittedAt: new Date().toISOString(),
+        submittedBy: submittedBy.trim() || 'موظف إدخال البيانات',
+        status: 'pending',
+        entity,
+      });
+    } catch (err) {
+      setFormError(`لم يُحفظ السجل: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    } finally {
+      setBusy(false);
+    }
 
     resetForm();
-    setLastRefId(refId);
+    setLastRefId(nextReference);
     setCopiedRef(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -208,22 +221,35 @@ export function DataEntryView({
     setTimeout(() => setCopiedRef(false), 2000);
   };
 
-  const handleModSubmit = (e: FormEvent) => {
+  const handleModSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!modRefId.trim() || !modNewValue.trim() || !modReason.trim()) {
       setModError('يرجى إدخال الرقم المرجعي والقيمة الجديدة المطلوبة وسبب التعديل.');
       return;
     }
     const meta = MOD_FIELD_OPTIONS.find((o) => o.key === modFieldKey) || MOD_FIELD_OPTIONS[0];
-    onSubmitModRequest({
-      referenceId: modRefId.trim(),
-      fieldKey: meta.key,
-      fieldLabel: meta.label,
-      requestedValue: modNewValue.trim(),
-      reason: modReason.trim(),
-      domain: 'default',
-      submittedBy: submittedBy.trim() || 'موظف إدخال البيانات',
-    });
+    setBusy(true);
+    try {
+      await onSubmitModRequest({
+        id: generateId('mod'),
+        referenceId: modRefId.trim(),
+        domain: 'default',
+        fieldKey: meta.key,
+        fieldLabel: meta.label,
+        // Staff cannot see the stored value; it is filled in when the admin unlocks.
+        originalValue: '',
+        requestedValue: modNewValue.trim(),
+        reason: modReason.trim(),
+        submittedAt: new Date().toISOString(),
+        submittedBy: submittedBy.trim() || 'موظف إدخال البيانات',
+        status: 'pending',
+      });
+    } catch (err) {
+      setModError(`لم يُرسل الطلب: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    } finally {
+      setBusy(false);
+    }
     setModOpen(false);
     setModSuccess(`تم إرسال طلب تعديل للسجل (${modRefId.trim()}) بنجاح إلى المدير للمراجعة.`);
     setModRefId('');
@@ -459,7 +485,7 @@ export function DataEntryView({
           </div>
 
           {formError && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-semibold text-rose-800">
+            <div role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-semibold text-rose-800">
               {formError}
             </div>
           )}
@@ -697,7 +723,8 @@ export function DataEntryView({
             </button>
             <button
               type="submit"
-              className="px-6 py-2.5 rounded-xl bg-[#0f1f3d] hover:bg-[#172d54] text-white text-sm font-bold transition-colors"
+              disabled={busy}
+              className="disabled:opacity-60 px-6 py-2.5 rounded-xl bg-[#0f1f3d] hover:bg-[#172d54] text-white text-sm font-bold transition-colors"
             >
               حفظ وإرسال للمراجعة
             </button>
@@ -707,10 +734,10 @@ export function DataEntryView({
 
       {/* Modification Request Modal */}
       {modOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4">
+        <Dialog label="طلب تعديل سجل سابق" onClose={() => setModOpen(false)} size="max-w-lg">
           <form
             onSubmit={handleModSubmit}
-            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg p-6 space-y-4"
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full p-6 space-y-4"
           >
             <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
               <div>
@@ -730,7 +757,7 @@ export function DataEntryView({
             </div>
 
             {modError && (
-              <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 font-semibold">
+              <div role="alert" className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800 font-semibold">
                 {modError}
               </div>
             )}
@@ -796,13 +823,14 @@ export function DataEntryView({
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-lg bg-[#0f1f3d] hover:bg-[#172d54] text-white text-xs font-bold"
+                disabled={busy}
+                className="disabled:opacity-60 px-5 py-2 rounded-lg bg-[#0f1f3d] hover:bg-[#172d54] text-white text-xs font-bold"
               >
                 إرسال الطلب للمدير
               </button>
             </div>
           </form>
-        </div>
+        </Dialog>
       )}
     </div>
   );

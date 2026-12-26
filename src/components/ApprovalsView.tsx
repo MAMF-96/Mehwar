@@ -297,7 +297,9 @@ export function ApprovalsView({
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="text-[11px] font-semibold text-slate-500 mb-1">القيمة الأصلية</div>
                     <div className="text-sm font-semibold text-slate-800 break-words">
-                      {req.originalValue || '— فارغ —'}
+                      {req.targetEntityId
+                        ? req.originalValue || '— فارغ —'
+                        : 'لم يُعثر على سجل واحد مطابق للرقم المرجعي'}
                     </div>
                   </div>
                   <ArrowLeft size={16} className="text-[#9a732f] mx-auto hidden md:block" />

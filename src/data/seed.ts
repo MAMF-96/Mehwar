@@ -1,15 +1,14 @@
 import { AppState, Entity, RelationEdge, CaseFile, ArchivedSnapshot } from '../types/schema';
 import { WORKSPACE_PRESETS } from './presets';
 import { SEED_PENDING_ENTRIES, SEED_MOD_REQUESTS, SEED_AUDIT_LOG } from './approvalsSeed';
-import { DEFAULT_ADMIN_PASSWORD_HASH } from '../utils/auth';
 
 // Generated studio portrait assets
-const PORTRAIT_TARIQ = '/src/assets/images/portrait_tariq_1798293182992.jpg';
-const PORTRAIT_ABDELRAHMAN = '/src/assets/images/portrait_abdelrahman_1798293184027.jpg';
-const PORTRAIT_SOUAD = '/src/assets/images/portrait_souad_1798293183654.jpg';
-const PORTRAIT_OMAR = '/src/assets/images/portrait_omar_1798293184097.jpg';
-const PORTRAIT_NADINE = '/src/assets/images/portrait_nadine_1798293185308.jpg';
-const PORTRAIT_KHALED = '/src/assets/images/portrait_khaled_1798293185297.jpg';
+const PORTRAIT_TARIQ = '/portraits/portrait_tariq_1798293182992.jpg';
+const PORTRAIT_ABDELRAHMAN = '/portraits/portrait_abdelrahman_1798293184027.jpg';
+const PORTRAIT_SOUAD = '/portraits/portrait_souad_1798293183654.jpg';
+const PORTRAIT_OMAR = '/portraits/portrait_omar_1798293184097.jpg';
+const PORTRAIT_NADINE = '/portraits/portrait_nadine_1798293185308.jpg';
+const PORTRAIT_KHALED = '/portraits/portrait_khaled_1798293185297.jpg';
 
 const SEED_ENTITIES: Entity[] = [
   {
@@ -61,8 +60,6 @@ const SEED_ENTITIES: Entity[] = [
       'C:\\Cases\\Mansouri\\شهادة_الوفاة_2024.pdf',
       'C:\\Cases\\Mansouri\\إعلام_الوراثة_412.pdf',
     ],
-    treePos: { x: 470, y: 90 },
-    graphPos: { x: 460, y: 130 },
     generation: 0,
     isKeySlide: true,
     slideSummary: 'نقطة بداية النزاع: تركة الحاج عبدالرحمن المنصوري الموثقة في إعلام الوراثة رقم 412.',
@@ -109,8 +106,6 @@ const SEED_ENTITIES: Entity[] = [
     ],
     notes: 'تؤيد القسمة الرضائية العادلة للتركة وتقيم حالياً في الشقة الرئيسية بعقار المهندسين. أصدرت توكيلاً لابنها الأكبر طارق لمتابعة النزاع.',
     attachments: ['C:\\Cases\\Mansouri\\توكيل_سعاد_2190.pdf'],
-    treePos: { x: 710, y: 90 },
-    graphPos: { x: 750, y: 150 },
     generation: 0,
     isKeySlide: true,
     slideSummary: 'الوارثة الشرعية (الزوجة/الأم) — تشترك في عنوان العقار وتؤيد موقف الموكل الرئيسي.',
@@ -167,8 +162,6 @@ const SEED_ENTITIES: Entity[] = [
       'C:\\Cases\\Mansouri\\مذكرة_دفاع_أولى.docx',
       'C:\\Cases\\Mansouri\\تقرير_الطب_الشرعي_الاسترشادي.pdf',
     ],
-    treePos: { x: 590, y: 315 },
-    graphPos: { x: 440, y: 370 },
     generation: 1,
     isKeySlide: true,
     slideSummary: 'الموكل الرئيسي والوريث الأكبر — يتولى الدفاع عن أصول التركة والطعن على التوكيل رقم 9082.',
@@ -200,8 +193,6 @@ const SEED_ENTITIES: Entity[] = [
     dynamicRecords: [],
     notes: 'حضرت اجتماع العائلة الأخير في أكتوبر 2023 وتؤكد أن الحاج عبدالرحمن لم يتوجه لمكتب توثيق مصر الجديدة في التاريخ المزعوم.',
     attachments: ['C:\\Cases\\Mansouri\\إفادة_السيدة_هبة.pdf'],
-    treePos: { x: 830, y: 315 },
-    graphPos: { x: 740, y: 380 },
     generation: 1,
     isKeySlide: false,
   },
@@ -250,8 +241,6 @@ const SEED_ENTITIES: Entity[] = [
     ],
     notes: 'استند إلى توكيل بيع للنفس وللغير بتاريخ 2023-11-04 لنقل ملكية أرض التجمع الخامس. تطابق اسم الأم (سعاد حسن الشاذلي) يربطه مباشرة بملف طارق المنصوري.',
     attachments: ['C:\\Cases\\Mansouri\\صورة_التوكيل_المطعون_9082.pdf'],
-    treePos: { x: 310, y: 315 },
-    graphPos: { x: 170, y: 330 },
     generation: 1,
     isKeySlide: true,
     slideSummary: 'الخصم الرئيسي: قدّم توكيل بيع محل طعن بالتزوير بقيمة 18.5 مليون جنيه مصري.',
@@ -297,8 +286,6 @@ const SEED_ENTITIES: Entity[] = [
     ],
     notes: 'Accompanied her grandfather Abdelrahman during his inpatient cardiac checkup on November 4, 2023 — directly contradicting the disputed notary execution timestamp.',
     attachments: ['C:\\Cases\\Mansouri\\Medical_Report_Nov2023.pdf'],
-    treePos: { x: 590, y: 545 },
-    graphPos: { x: 320, y: 590 },
     generation: 2,
     isKeySlide: true,
     slideSummary: 'شاهدة إثبات طبية (ملف إنجليزي لاختبار القلب التلقائي لوضع التركيز LTR).',
@@ -331,8 +318,6 @@ const SEED_ENTITIES: Entity[] = [
     dynamicRecords: [],
     notes: 'أعد التقرير الهندسي التقديري لقطعة أرض التجمع الخامس ومقارنة مساحتها بالرسومات المساحية الأصلية.',
     attachments: ['C:\\Cases\\Mansouri\\تقرير_مساحة_التجمع_الخامس.pdf'],
-    treePos: { x: 830, y: 545 },
-    graphPos: { x: 590, y: 600 },
     generation: 2,
     isKeySlide: false,
   },
@@ -376,8 +361,6 @@ const SEED_ENTITIES: Entity[] = [
     ],
     notes: 'يتشارك نفس رقم الهاتف الثانوي المسجل لدى خالد عبدالرحمن المنصوري (01119044521) — يمكن الضغط على الرقم في وضع التركيز للانتقال المباشر.',
     attachments: ['C:\\Cases\\Mansouri\\دفتر_الأستاذ_2023.xlsx'],
-    treePos: { x: 310, y: 545 },
-    graphPos: { x: 150, y: 560 },
     generation: 2,
     isKeySlide: true,
     slideSummary: 'رابط مالي حرج: يشترك في رقم هاتف (01119044521) مع خالد المنصوري.',
@@ -406,8 +389,6 @@ const SEED_ENTITIES: Entity[] = [
     dynamicRecords: [],
     notes: 'شركة مساهمة مصرية برأس مال مرخص 50 مليون جنيه، يمتلك فيها الحاج عبدالرحمن 40% وطارق 35% وخالد 25%.',
     attachments: ['C:\\Cases\\Mansouri\\السجل_التجاري_88412.pdf'],
-    treePos: { x: 1090, y: 315 },
-    graphPos: { x: 980, y: 330 },
     generation: 1,
     isKeySlide: false,
   },
@@ -563,9 +544,21 @@ export const INITIAL_STATE: AppState = {
   pendingEntries: SEED_PENDING_ENTRIES,
   modificationRequests: SEED_MOD_REQUESTS,
   auditLog: SEED_AUDIT_LOG,
-  adminPasswordHash: DEFAULT_ADMIN_PASSWORD_HASH,
   nextRefNumber: 1042,
   darkMode: false,
   onboardingCompleted: false,
   lastUpdated: new Date().toISOString(),
+};
+
+export const EMPTY_STATE: AppState = {
+  ...INITIAL_STATE,
+  entities: [],
+  relations: [],
+  cases: [],
+  archivedSnapshots: [],
+  searchHistory: [],
+  pendingEntries: [],
+  modificationRequests: [],
+  auditLog: [],
+  nextRefNumber: 1001,
 };

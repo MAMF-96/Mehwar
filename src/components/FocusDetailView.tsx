@@ -24,8 +24,13 @@ import {
   WorkspacePreset,
 } from '../types/schema';
 import { STATUS_META, CASE_STATUS_LABELS } from '../data/presets';
-import { detectTextDir, formatDateAr, normalizeText, parseEgyptianNationalId, generateId } from '../utils/text';
-import { discoverLinksForEntity } from '../utils/autoLinker';
+import { detectTextDir, formatDateAr, parseEgyptianNationalId, generateId } from '../utils/text';
+import {
+  canonicalizeValue,
+  discoverLinksForEntity,
+  extractEntityFieldEntries,
+  MAX_SHARED_ENTITIES,
+} from '../utils/autoLinker';
 import { Avatar } from './Avatar';
 
 interface FocusDetailViewProps {
@@ -79,7 +84,8 @@ export function FocusDetailView({
   // Escape closes Focus Mode
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // An open dialog on top handles Escape itself.
+      if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
         onClose();
       }
     };
@@ -123,36 +129,25 @@ export function FocusDetailView({
     [entity.core.id, allEntities, relations, preset]
   );
 
-  // Helper to find OTHER entities sharing a value across ALL fields (identifiers, modeFields, dynamicRecords)
-  const findSharedEntities = (value: string): Entity[] => {
-    const rawCompact = value.trim().replace(/[\s\-_()/\\.+]/g, '');
-    const isNum = /^\d{5,}$/.test(rawCompact);
-    const norm = isNum ? rawCompact : normalizeText(value);
-    if (norm.length < 4) return [];
-    return allEntities.filter((other) => {
-      if (other.core.id === entity.core.id) return false;
-      const pool: string[] = [];
-      Object.values(other.identifiers || {}).forEach((v) => {
-        if (Array.isArray(v)) v.forEach((item) => pool.push(String(item)));
-        else if (v !== null && v !== undefined) pool.push(String(v));
-      });
-      Object.values(other.modeFields || {}).forEach((v) => {
-        if (v) pool.push(String(v));
-      });
-      other.dynamicRecords.forEach((rec) => {
-        Object.values(rec.fields).forEach((v) => {
-          if (v !== null && v !== undefined) pool.push(String(v));
-        });
-      });
-      return pool.some((v) => {
-        const vCompact = v.trim().replace(/[\s\-_()/\\.+]/g, '');
-        const vNorm = /^\d{5,}$/.test(vCompact) ? vCompact : normalizeText(v);
-        return vNorm === norm;
+  // OTHER entities sharing a value across ALL fields (identifiers, modeFields, dynamicRecords)
+  const entitiesByValue = useMemo(() => {
+    const index = new Map<string, Set<Entity>>();
+    allEntities.forEach((other) => {
+      if (other.core.id === entity.core.id) return;
+      extractEntityFieldEntries(other).forEach(({ normalizedValue }) => {
+        const sharing = index.get(normalizedValue);
+        if (sharing) sharing.add(other);
+        else index.set(normalizedValue, new Set([other]));
       });
     });
+    return index;
+  }, [allEntities, entity.core.id]);
+
+  const findSharedEntities = (value: string): Entity[] => {
+    const sharing = entitiesByValue.get(canonicalizeValue(value));
+    return sharing && sharing.size <= MAX_SHARED_ENTITIES ? [...sharing] : [];
   };
 
-  const isHr = false;
   const primaryIdSet = useMemo(
     () => new Set(preset.primaryIdentifiers || ['phones', 'nationalId']),
     [preset.primaryIdentifiers]
@@ -164,14 +159,14 @@ export function FocusDetailView({
 
   const t = isLtr
     ? {
-        back: isHr ? 'Back to Org Chart' : 'Back to Relationship Map',
+        back: 'Back to Relationship Map',
         close: 'Close',
         edit: 'Edit Profile',
         addConn: 'Add Connection',
         inheritance: 'Inheritance Calc',
         print: 'Print / PDF Report',
         contactTitle: 'Contact & Identifiers',
-        modeTitle: isHr ? 'HR Dossier & Employment Details' : 'Workspace Details',
+        modeTitle: 'Workspace Details',
         relationsTitle: 'Direct Connections',
         casesTitle: 'Linked Cases & Archive',
         externalTitle: 'Linked External Database Records',
@@ -190,7 +185,7 @@ export function FocusDetailView({
         archiveTag: 'Read-Only Archived Snapshot',
       }
     : {
-        back: isHr ? 'العودة إلى الهيكل التنظيمي' : 'العودة لشجرة العائلة',
+        back: 'العودة لشجرة العائلة',
         close: 'إغلاق العرض',
         edit: 'تعديل البيانات',
         addConn: 'إضافة صلة قرابة / رابط',
@@ -297,6 +292,16 @@ export function FocusDetailView({
                   <Link2 size={13} />
                   {t.addConn}
                 </button>
+                {entity.core.type === 'person' && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenInheritance(entity)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+                  >
+                    <Calculator size={13} />
+                    {t.inheritance}
+                  </button>
+                )}
               </>
             )}
             <button

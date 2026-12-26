@@ -1,138 +1,96 @@
-import { AppState } from '../types/schema';
-import { INITIAL_STATE } from '../data/seed';
-import { DEFAULT_CUSTOM_PRESET } from '../data/presets';
-import { SEED_PENDING_ENTRIES, SEED_MOD_REQUESTS, SEED_AUDIT_LOG } from '../data/approvalsSeed';
-import { DEFAULT_ADMIN_PASSWORD_HASH } from './auth';
+import { PublicInfo, SealedForAdmin, VaultRecord } from './vault';
 
 const DB_NAME = 'mihwar_intelligence_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'workspace';
-const STATE_KEY = 'primary_state_v1';
-const FALLBACK_KEY = 'mihwar_workspace_state_v1';
+const VAULT_KEY = 'vault_v2';
+const INBOX_PREFIX = 'inbox:';
+/** Written by versions that did not encrypt */
+const LEGACY_KEY = 'primary_state_v1';
+const LEGACY_LOCAL_KEY = 'mihwar_workspace_state_v1';
 
-function ensureMigrations(state: AppState): AppState {
-  let next: AppState = {
-    ...state,
-    activeMode: 'custom',
-    customPreset: {
-      ...DEFAULT_CUSTOM_PRESET,
-      ...(state.customPreset || {}),
-      id: 'custom',
-      primaryIdentifiers: Array.isArray(state.customPreset?.primaryIdentifiers)
-        ? state.customPreset.primaryIdentifiers
-        : DEFAULT_CUSTOM_PRESET.primaryIdentifiers,
-      customFields:
-        Array.isArray(state.customPreset?.customFields) && state.customPreset.customFields.length > 0
-          ? state.customPreset.customFields
-          : DEFAULT_CUSTOM_PRESET.customFields,
-    },
-  };
-  if (!Array.isArray(next.pendingEntries)) {
-    next = { ...next, pendingEntries: JSON.parse(JSON.stringify(SEED_PENDING_ENTRIES)) };
-  }
-  if (!Array.isArray(next.modificationRequests)) {
-    next = { ...next, modificationRequests: JSON.parse(JSON.stringify(SEED_MOD_REQUESTS)) };
-  }
-  if (!Array.isArray(next.auditLog)) {
-    next = { ...next, auditLog: JSON.parse(JSON.stringify(SEED_AUDIT_LOG)) };
-  }
-  if (!next.adminPasswordHash) {
-    next = { ...next, adminPasswordHash: DEFAULT_ADMIN_PASSWORD_HASH };
-  }
-  if (typeof next.nextRefNumber !== 'number' || !Number.isFinite(next.nextRefNumber)) {
-    next = { ...next, nextRefNumber: 1042 };
-  }
-  if (typeof next.onboardingCompleted !== 'boolean') {
-    next = { ...next, onboardingCompleted: false };
-  }
-  return next;
+export interface InboxEntry {
+  key: string;
+  item: SealedForAdmin;
 }
 
-function openDB(): Promise<IDBDatabase | null> {
-  if (typeof window === 'undefined' || !('indexedDB' in window)) {
-    return Promise.resolve(null);
-  }
-  return new Promise((resolve) => {
-    try {
-      const request = window.indexedDB.open(DB_NAME, DB_VERSION);
-      request.onupgradeneeded = () => {
-        const db = request.result;
-        if (!db.objectStoreNames.contains(STORE_NAME)) {
-          db.createObjectStore(STORE_NAME);
-        }
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
+function openDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = window.indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(STORE_NAME)) {
+        request.result.createObjectStore(STORE_NAME);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error('IndexedDB is blocked by another window'));
   });
 }
 
-export async function loadAppState(): Promise<AppState> {
+/** Resolves only after the transaction is on disk; every failure rejects. */
+async function inTransaction<T>(
+  mode: IDBTransactionMode,
+  work: (store: IDBObjectStore) => IDBRequest<T> | void
+): Promise<T> {
   const db = await openDB();
-  if (db) {
-    try {
-      const data = await new Promise<AppState | undefined>((resolve) => {
-        const tx = db.transaction(STORE_NAME, 'readonly');
-        const store = tx.objectStore(STORE_NAME);
-        const req = store.get(STATE_KEY);
-        req.onsuccess = () => resolve(req.result as AppState | undefined);
-        req.onerror = () => resolve(undefined);
-      });
-      if (data && Array.isArray(data.entities) && Array.isArray(data.cases)) {
-        return ensureMigrations(data);
-      }
-    } catch {
-      // Fall through to localStorage
-    }
-  }
-
   try {
-    const raw = window.localStorage.getItem(FALLBACK_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as AppState;
-      if (parsed && Array.isArray(parsed.entities) && Array.isArray(parsed.cases)) {
-        return ensureMigrations(parsed);
-      }
-    }
-  } catch {
-    // Use initial seed
-  }
-
-  return JSON.parse(JSON.stringify(INITIAL_STATE));
-}
-
-export async function saveAppState(state: AppState): Promise<void> {
-  const nextState: AppState = {
-    ...state,
-    lastUpdated: new Date().toISOString(),
-  };
-
-  const db = await openDB();
-  if (db) {
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        const store = tx.objectStore(STORE_NAME);
-        const req = store.put(nextState, STATE_KEY);
-        req.onsuccess = () => resolve();
-        req.onerror = () => reject(req.error);
-      });
-    } catch {
-      // Fall back to localStorage below
-    }
-  }
-
-  try {
-    window.localStorage.setItem(FALLBACK_KEY, JSON.stringify(nextState));
-  } catch {
-    // Storage quota exceeded — IndexedDB still attempted above
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, mode, { durability: 'strict' });
+      const request = work(tx.objectStore(STORE_NAME));
+      tx.oncomplete = () => resolve(request?.result as T);
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error ?? new Error('Transaction aborted'));
+    });
+  } finally {
+    db.close();
   }
 }
 
-export async function clearPersistedState(): Promise<AppState> {
-  const fresh = JSON.parse(JSON.stringify(INITIAL_STATE)) as AppState;
-  await saveAppState(fresh);
-  return fresh;
+export function loadVault(): Promise<VaultRecord | undefined> {
+  return inTransaction('readonly', (store) => store.get(VAULT_KEY) as IDBRequest<VaultRecord | undefined>);
+}
+
+/** Saves the vault and, in the same step, drops the staff entries that are now inside it. */
+export function saveVault(record: VaultRecord, mergedInboxKeys: string[] = []): Promise<void> {
+  return inTransaction('readwrite', (store) => {
+    store.put(record, VAULT_KEY);
+    mergedInboxKeys.forEach((key) => store.delete(key));
+  });
+}
+
+export async function loadInbox(): Promise<InboxEntry[]> {
+  const range = IDBKeyRange.bound(INBOX_PREFIX, `${INBOX_PREFIX}\uffff`);
+  const keys = await inTransaction('readonly', (store) => store.getAllKeys(range));
+  const items = await inTransaction('readonly', (store) => store.getAll(range) as IDBRequest<SealedForAdmin[]>);
+  return keys.map((key, i) => ({ key: String(key), item: items[i] }));
+}
+
+/** Stores a staff entry and the next reference number together, so no number is used twice. */
+export async function addToInbox(
+  record: VaultRecord,
+  item: SealedForAdmin,
+  publicInfo: PublicInfo
+): Promise<VaultRecord> {
+  const next = { ...record, publicInfo };
+  await inTransaction('readwrite', (store) => {
+    store.add(item, `${INBOX_PREFIX}${new Date().toISOString()}:${crypto.randomUUID()}`);
+    store.put(next, VAULT_KEY);
+  });
+  return next;
+}
+
+/** Unencrypted data of an earlier version, or undefined when there is none. */
+export async function loadLegacyState(): Promise<unknown> {
+  const stored = await inTransaction<unknown>('readonly', (store) => store.get(LEGACY_KEY));
+  if (stored) return stored;
+  const copy = window.localStorage.getItem(LEGACY_LOCAL_KEY);
+  return copy ? JSON.parse(copy) : undefined;
+}
+
+export async function removeLegacyState(): Promise<void> {
+  await inTransaction('readwrite', (store) => {
+    store.delete(LEGACY_KEY);
+  });
+  window.localStorage.removeItem(LEGACY_LOCAL_KEY);
 }

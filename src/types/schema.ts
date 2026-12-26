@@ -53,8 +53,8 @@ export interface Entity {
   dynamicRecords: DynamicRecord[];
   notes: string;
   attachments: string[]; // local file paths or document labels
-  treePos?: { x: number; y: number };
-  graphPos?: { x: number; y: number };
+  /** Where the user dragged the card on each map layout */
+  pinnedPos?: Partial<Record<'tree' | 'graph', { x: number; y: number }>>;
   isKeySlide?: boolean;
   slideSummary?: string;
   generation?: number; // for clean hierarchical tree layout (0 = apex, 1 = middle, 2 = leaf)
@@ -164,7 +164,6 @@ export type AppView =
   | 'bigsearch'
   | 'settings';
 
-export type AccessRole = 'locked' | 'data_entry' | 'admin';
 
 export interface PendingEntry {
   id: string;
@@ -212,7 +211,6 @@ export interface AppState {
   pendingEntries: PendingEntry[];
   modificationRequests: ModificationRequest[];
   auditLog: AuditLogEntry[];
-  adminPasswordHash: string;
   nextRefNumber: number;
   darkMode?: boolean;
   onboardingCompleted?: boolean;

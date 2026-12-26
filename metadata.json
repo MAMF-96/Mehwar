@@ -1,6 +1,0 @@
-{
-  "name": "مِحور — إدارة القضايا وشبكات العلاقات",
-  "description": "تطبيق مكتبي شامل لإدارة القضايا والتحقيقات وخرائط العلاقات التفاعلية يعمل دون اتصال مع أوضاع عمل متعددة وأرشيف بحث عميق.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
