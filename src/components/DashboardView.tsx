@@ -101,7 +101,7 @@ export function DashboardView({
           </div>
         </button>
         <div className="p-5 col-span-2 lg:col-span-1">
-          <div className="text-xs font-semibold text-slate-500">مواعيد وجلسات قادمة</div>
+          <div className="text-xs font-semibold text-slate-500">مواعيد قادمة</div>
           <div className="text-3xl font-bold text-[#9a732f] tabular-nums mt-2">
             {upcomingDeadlines.length}
           </div>

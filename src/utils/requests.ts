@@ -6,21 +6,26 @@ export type StaffSubmission =
   | { kind: 'entry'; entry: PendingEntry }
   | { kind: 'modification'; request: ModificationRequest };
 
+/** For each reference, the one record it points to. Left out when there is none, or more than one. */
+function findByReferences(state: AppState, references: string[]): Map<string, Entity> {
+  const found = new Map<string, Entity[]>(references.map((r) => [compactValue(r), []]));
+  found.delete('');
+  if (found.size === 0) return new Map();
+  const submittedAs = new Map(state.pendingEntries.map((p) => [p.entity.core.id, compactValue(p.referenceId)]));
+  for (const e of state.entities) {
+    const keys = new Set<string>();
+    for (const id of [e.core.id, ...(e.mergedIds ?? [])]) keys.add(submittedAs.get(id) ?? '');
+    for (const v of [e.identifiers.code, e.identifiers.nationalId, e.modeFields.employeeCode, e.core.id]) {
+      if (v) keys.add(compactValue(v));
+    }
+    for (const key of keys) found.get(key)?.push(e);
+  }
+  return new Map([...found].filter(([, people]) => people.length === 1).map(([key, people]) => [key, people[0]]));
+}
+
 /** The one record a reference points to. Undefined when there is none, or more than one. */
 export function findByReference(state: AppState, reference: string): Entity | undefined {
-  const needle = compactValue(reference);
-  if (!needle) return undefined;
-  const submittedAs = new Set(
-    state.pendingEntries.filter((p) => compactValue(p.referenceId) === needle).map((p) => p.entity.core.id)
-  );
-  const matches = state.entities.filter(
-    (e) =>
-      [e.core.id, ...(e.mergedIds ?? [])].some((id) => submittedAs.has(id)) ||
-      [e.identifiers.code, e.identifiers.nationalId, e.modeFields.employeeCode, e.core.id].some(
-        (v) => v && compactValue(v) === needle
-      )
-  );
-  return matches.length === 1 ? matches[0] : undefined;
+  return findByReferences(state, [reference]).get(compactValue(reference));
 }
 
 export function readField(entity: Entity, key: string): string {
@@ -70,6 +75,11 @@ export function auditEntry(actor: string, action: string, details: string, times
 
 export function mergeSubmissions(state: AppState, submissions: StaffSubmission[]): AppState {
   let next = state;
+  // One pass over everyone, not one for each request. New entries are not live people yet.
+  const targets = findByReferences(
+    state,
+    submissions.flatMap((s) => (s.kind === 'modification' ? [s.request.referenceId] : []))
+  );
   for (const s of submissions) {
     // The name is typed by hand, so the log says that it is a claim made by staff.
     if (s.kind === 'entry') {
@@ -89,7 +99,7 @@ export function mergeSubmissions(state: AppState, submissions: StaffSubmission[]
       };
     } else {
       const { request } = s;
-      const target = findByReference(next, request.referenceId);
+      const target = targets.get(compactValue(request.referenceId));
       next = {
         ...next,
         modificationRequests: [

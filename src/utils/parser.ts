@@ -1,6 +1,7 @@
 import { Entity, DynamicRecord } from '../types/schema';
 import { createRecordAssembler, detectDelimiter, parseDelimitedLine, uniqueHeaders } from './delimited';
 import { FieldKind, fieldKind, pickFields } from './fields';
+import { createPauser } from './slice';
 import { compactValue, normalizeText, generateId } from './text';
 
 export interface ParsedTable {
@@ -100,21 +101,38 @@ export interface ResolutionPreview {
   matchedKeys: string[];
 }
 
-export function previewEntityResolution(
+export async function previewEntityResolution(
   rows: Array<Record<string, string>>,
-  entities: Entity[],
-  linkKeys: string[]
-): ResolutionPreview[] {
+  entities: readonly Entity[],
+  linkKeys: string[],
+  signal?: AbortSignal
+): Promise<ResolutionPreview[]> {
+  const pause = createPauser(signal);
+  const usableKeys = linkKeys
+    .filter(canBeLinkKey)
+    .sort((a, b) => KEY_STRENGTH.indexOf(fieldKind(a)) - KEY_STRENGTH.indexOf(fieldKind(b)));
+
+  // Only what the rows ask for is indexed: an index of every person would not fit in memory.
+  const wanted = new Set<string>();
+  for (const row of rows) {
+    await pause();
+    for (const header of usableKeys) {
+      const key = matchKey(header, row[header] || '');
+      if (key) wanted.add(key);
+    }
+  }
+
   const index = new Map<string, Set<MatchTarget>>();
   const add = (target: MatchTarget, header: string, value: unknown) => {
     const key = value === null || value === undefined ? null : matchKey(header, String(value));
-    if (!key) return;
+    if (!key || !wanted.has(key)) return;
     const targets = index.get(key);
     if (targets) targets.add(target);
     else index.set(key, new Set([target]));
   };
 
-  entities.forEach((e) => {
+  for (const e of wanted.size > 0 ? entities : []) {
+    await pause();
     const target: MatchTarget = {
       entityId: e.core.id,
       name: e.core.name,
@@ -129,13 +147,11 @@ export function previewEntityResolution(
     add(target, 'email', e.identifiers.email);
     e.identifiers.phones.forEach((p) => add(target, 'phone', p));
     e.dynamicRecords.forEach((rec) => Object.entries(rec.fields).forEach(([h, v]) => add(target, h, v)));
-  });
+  }
 
-  const usableKeys = linkKeys
-    .filter(canBeLinkKey)
-    .sort((a, b) => KEY_STRENGTH.indexOf(fieldKind(a)) - KEY_STRENGTH.indexOf(fieldKind(b)));
-
-  return rows.map((row, rowIndex) => {
+  const previews: ResolutionPreview[] = [];
+  for (const [rowIndex, row] of rows.entries()) {
+    await pause();
     const own = pickFields(row);
     const nationalId = compactValue(own.nationalId || '');
     const passport = compactValue(own.passport || '');
@@ -171,42 +187,52 @@ export function previewEntityResolution(
       Object.entries(row).forEach(([h, v]) => add(target, h, v));
     }
 
-    return {
+    previews.push({
       rowIndex,
       row,
       matchedEntityId: matched?.entityId,
       matchedEntityName: matched?.name,
       matchedRowIndex: matched?.rowIndex,
       matchedKeys,
-    };
-  });
+    });
+  }
+  return previews;
 }
 
-export function applyDatabaseImport(
-  entities: Entity[],
+/** Takes over the row objects of the previews: they are not copied. */
+export async function applyDatabaseImport(
+  entities: readonly Entity[],
   previews: ResolutionPreview[],
   sourceName: string
-): { updatedEntities: Entity[]; mergedCount: number; createdCount: number } {
+): Promise<{ updatedEntities: Entity[]; mergedCount: number; createdCount: number }> {
+  const pause = createPauser();
   const now = new Date().toISOString();
-  const next = entities.map((e) => ({
-    ...e,
-    identifiers: { ...e.identifiers, phones: [...e.identifiers.phones] },
-    dynamicRecords: [...e.dynamicRecords],
-  }));
-  const byId = new Map(next.map((e) => [e.core.id, e]));
+  const matchedIds = new Set(previews.map((p) => p.matchedEntityId));
+  // People without a match stay the same objects, so they are not saved and indexed again.
+  const next = entities.map((e) =>
+    matchedIds.has(e.core.id)
+      ? {
+          ...e,
+          identifiers: { ...e.identifiers, phones: [...e.identifiers.phones] },
+          dynamicRecords: [...e.dynamicRecords],
+        }
+      : e
+  );
+  const byId = new Map(next.filter((e) => matchedIds.has(e.core.id)).map((e) => [e.core.id, e]));
   const createdByRow = new Map<number, Entity>();
 
   let mergedCount = 0;
   let createdCount = 0;
 
-  previews.forEach((p) => {
+  for (const p of previews) {
+    await pause();
     const own = pickFields(p.row);
     const record: DynamicRecord = {
       id: generateId('dyn'),
       sourceName: sourceName.trim() || 'بيانات_مستوردة',
       importedAt: now,
       matchedBy: p.matchedKeys.length > 0 ? p.matchedKeys : undefined,
-      fields: { ...p.row }, // Keep EVERY single column without discarding anything
+      fields: p.row, // Keep EVERY single column without discarding anything
     };
 
     const target =
@@ -230,7 +256,7 @@ export function applyDatabaseImport(
       ids.birthDate ||= own.birthDate;
       ids.email ||= own.email;
       mergedCount++;
-      return;
+      continue;
     }
 
     const newEntity: Entity = {
@@ -264,7 +290,7 @@ export function applyDatabaseImport(
     next.push(newEntity);
     createdByRow.set(p.rowIndex, newEntity);
     createdCount++;
-  });
+  }
 
   return { updatedEntities: next, mergedCount, createdCount };
 }

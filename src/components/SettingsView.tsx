@@ -1,16 +1,15 @@
 import { useState, ChangeEvent, FormEvent } from 'react';
-import { Download, Upload, RotateCcw, Sliders, KeyRound, FilePlus } from 'lucide-react';
+import { Download, Upload, Sliders, KeyRound, FilePlus } from 'lucide-react';
 import { AppState, WorkspacePreset } from '../types/schema';
 import { passwordProblem } from '../utils/auth';
 import { normalizeState } from '../utils/migrate';
 import { VaultSession } from '../utils/session';
-import { parseBackup, unlockVault, VaultRecord, WrongPasswordError } from '../utils/vault';
+import { openBackup, readBackupRecord, VaultRecord, WrongPasswordError } from '../utils/vault';
 import { ConfirmDialog, Dialog } from './Dialog';
 
 interface SettingsViewProps {
   state: AppState;
   session: VaultSession;
-  demoState: AppState;
   emptyState: AppState;
   onUpdateCustomPreset: (preset: WorkspacePreset) => void;
   onReplaceState: (next: AppState, action: string, details: string) => void;
@@ -37,7 +36,6 @@ const splitTags = (text: string) =>
 export function SettingsView({
   state,
   session,
-  demoState,
   emptyState,
   onUpdateCustomPreset,
   onReplaceState,
@@ -49,7 +47,7 @@ export function SettingsView({
   const [tagsText, setTagsText] = useState(state.customPreset.relationSuggestions.join('، '));
   const [status, setStatus] = useState<{ text: string; failed?: boolean } | null>(null);
   const [replacement, setReplacement] = useState<Replacement | null>(null);
-  const [lockedBackup, setLockedBackup] = useState<VaultRecord | null>(null);
+  const [lockedBackup, setLockedBackup] = useState<{ file: File; record: VaultRecord } | null>(null);
   const [backupPwd, setBackupPwd] = useState('');
   const [backupError, setBackupError] = useState<string | null>(null);
 
@@ -91,8 +89,7 @@ export function SettingsView({
 
   const handleExport = async () => {
     try {
-      const blob = new Blob([await session.exportBackup(state)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(await session.exportBackup(state));
       const a = document.createElement('a');
       a.href = url;
       a.download = `mihwar-backup-${new Date().toISOString().slice(0, 10)}.json`;
@@ -105,9 +102,9 @@ export function SettingsView({
     }
   };
 
-  const askToRestore = (raw: unknown) =>
+  const askToRestore = (next: AppState) =>
     setReplacement({
-      next: normalizeState(raw),
+      next,
       action: 'استعادة نسخة احتياطية',
       label: 'استعادة النسخة',
     });
@@ -118,14 +115,13 @@ export function SettingsView({
     if (!file) return;
     setStatus(null);
     try {
-      const parsed: unknown = JSON.parse(await file.text());
-      const encrypted = parseBackup(parsed);
-      if (encrypted) {
+      const record = await readBackupRecord(file);
+      if (record) {
         setBackupPwd('');
         setBackupError(null);
-        setLockedBackup(encrypted);
+        setLockedBackup({ file, record });
       } else {
-        askToRestore(parsed);
+        askToRestore(normalizeState(JSON.parse(await file.text())));
       }
     } catch (err) {
       setStatus({ text: `ملف النسخة الاحتياطية غير صالح: ${err instanceof Error ? err.message : ''}`, failed: true });
@@ -136,7 +132,7 @@ export function SettingsView({
     e.preventDefault();
     if (!lockedBackup) return;
     try {
-      askToRestore((await unlockVault(lockedBackup, backupPwd)).state);
+      askToRestore(await openBackup(lockedBackup.file, lockedBackup.record, backupPwd));
       setLockedBackup(null);
     } catch (err) {
       setBackupError(err instanceof WrongPasswordError ? 'كلمة المرور غير صحيحة.' : `الملف تالف: ${String(err)}`);
@@ -256,14 +252,6 @@ export function SettingsView({
 
           <button
             type="button"
-            onClick={() => setReplacement({ next: demoState, action: 'تحميل البيانات التجريبية', label: 'تحميل البيانات التجريبية' })}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg"
-          >
-            <RotateCcw size={15} />
-            إعادة البيانات التجريبية
-          </button>
-          <button
-            type="button"
             onClick={() => setReplacement({ next: emptyState, action: 'مسح كل البيانات', label: 'مسح كل البيانات' })}
             className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg"
           >
@@ -291,7 +279,7 @@ export function SettingsView({
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <label className="block">
-            <span className="text-xs font-semibold text-slate-700 block mb-1">مسمى القضايا / الملفات</span>
+            <span className="text-xs font-semibold text-slate-700 block mb-1">مسمى الملفات</span>
             <input
               type="text"
               value={draft.labels.cases}

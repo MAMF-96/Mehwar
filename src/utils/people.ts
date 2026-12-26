@@ -1,5 +1,6 @@
 /** Operations on people that must also keep relations, cases and the trash consistent. */
 import { AppState, Entity, RelationEdge } from '../types/schema';
+import { createPauser } from './slice';
 import { compactValue, generateId, normalizeText } from './text';
 
 const touches = (r: RelationEdge, id: string) => r.sourceId === id || r.targetId === id;
@@ -69,7 +70,8 @@ export function haveDifferentIds(a: Entity, b: Entity): boolean {
 }
 
 /** Suggestions only: a shared name is not proof, so the admin decides. */
-export function findDuplicates(entities: Entity[]): DuplicatePair[] {
+export async function findDuplicates(entities: readonly Entity[], signal?: AbortSignal): Promise<DuplicatePair[]> {
+  const pause = createPauser(signal);
   const pairs = new Map<string, DuplicatePair>();
   const keyOf: Record<DuplicateReason, (e: Entity) => string> = {
     nationalId: (e) => idOf(e, 'nationalId'),
@@ -79,6 +81,7 @@ export function findDuplicates(entities: Entity[]): DuplicatePair[] {
   for (const reason of Object.keys(keyOf) as DuplicateReason[]) {
     const seen = new Map<string, Entity>();
     for (const entity of entities) {
+      await pause();
       const key = keyOf[reason](entity);
       if (!key) continue;
       const group = `${entity.core.type}|${key}`;
@@ -185,9 +188,16 @@ export function mergeEntities(state: AppState, keepId: string, dropId: string): 
 }
 
 /** Links from one person to another over the fewest steps. Null when nothing connects them. */
-export function shortestPath(relations: RelationEdge[], fromId: string, toId: string): RelationEdge[] | null {
+export async function shortestPath(
+  relations: readonly RelationEdge[],
+  fromId: string,
+  toId: string,
+  signal?: AbortSignal
+): Promise<RelationEdge[] | null> {
+  const pause = createPauser(signal);
   const byEntity = new Map<string, RelationEdge[]>();
   for (const r of relations) {
+    await pause();
     for (const id of [r.sourceId, r.targetId]) {
       const list = byEntity.get(id);
       if (list) list.push(r);
@@ -197,6 +207,7 @@ export function shortestPath(relations: RelationEdge[], fromId: string, toId: st
   const cameBy = new Map<string, { edge: RelationEdge; from: string } | null>([[fromId, null]]);
   const queue = [fromId];
   for (const id of queue) {
+    await pause();
     if (id === toId) break;
     for (const edge of byEntity.get(id) ?? []) {
       const next = edge.sourceId === id ? edge.targetId : edge.sourceId;

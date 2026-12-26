@@ -44,7 +44,7 @@ export function EntryGate({ onEnterDataEntry, onAdminLogin }: EntryGateProps) {
       <div className="max-w-4xl w-full mx-auto flex items-center justify-between">
         <div>
           <div className="text-2xl font-bold text-[#0f1f3d] tracking-tight">مِحور</div>
-          <div className="text-xs text-[#9a732f] font-medium">منصة إدارة القضايا وشبكات العلاقات</div>
+          <div className="text-xs text-[#9a732f] font-medium">منصة إدارة البيانات وشبكات العلاقات</div>
         </div>
         <div className="flex items-center gap-1.5 text-xs text-slate-500">
           <ShieldCheck size={15} className="text-[#9a732f]" />

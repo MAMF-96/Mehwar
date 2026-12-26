@@ -30,7 +30,7 @@ import {
   WorkspacePreset,
   BigSearchHit,
 } from '../types/schema';
-import { EMPTY_STATE, INITIAL_STATE } from '../data/seed';
+import { EMPTY_STATE } from '../data/seed';
 import { VaultSession, SaveStatus } from '../utils/session';
 import { applyModification, auditEntry } from '../utils/requests';
 import { pickFields } from '../utils/fields';
@@ -38,10 +38,11 @@ import { generateId } from '../utils/text';
 import { mergeEntities, restoreEntity, trashEntity } from '../utils/people';
 import { dueCases, needsBackup } from '../utils/reminders';
 import { useIdleLock } from '../utils/useIdleLock';
-import { discoverAllLinks, materializeAutoLinks } from '../utils/autoLinker';
+import { discoverNewLinks } from '../utils/autoLinker';
+import { createIndexer, Indexer } from '../utils/peopleIndex';
 import { GlobalSearch } from './GlobalSearch';
 import { DashboardView } from './DashboardView';
-import { RelationshipMap } from './RelationshipMap';
+import { AUTO_DISCOVER_MAX, MapView, RelationshipMap } from './RelationshipMap';
 import { EntitiesView } from './EntitiesView';
 import { CasesView } from './CasesView';
 import { ImportDatabaseView } from './ImportDatabaseView';
@@ -50,7 +51,6 @@ import { SearchHistoryView } from './SearchHistoryView';
 import { SettingsView } from './SettingsView';
 import { FocusDetailView } from './FocusDetailView';
 import { EntityModal, RelationModal, CaseModal } from './Modals';
-import { InheritanceModal } from './InheritanceModal';
 import { ConfirmDialog, Dialog } from './Dialog';
 import { MergeDialog, PathDialog } from './PeopleDialogs';
 import { TrashDialog } from './TrashDialog';
@@ -82,17 +82,25 @@ const withAudit = (state: AppState, action: string, details: string): AppState =
 interface WorkspaceProps {
   session: VaultSession;
   initialState: AppState;
+  indexer: Indexer;
   notice?: string;
   onLocked: () => void;
 }
 
+/** Gives back the same list when nothing is left out, so that a large one is not read again. */
+function inDomain<T extends { domain?: WorkspaceDomain }>(items: T[], domain: WorkspaceDomain): T[] {
+  const belongs = (item: T) => (item.domain || 'default') === domain;
+  return items.every(belongs) ? items : items.filter(belongs);
+}
+
 /** Everything the admin sees. Mounted only while unlocked, so locking drops the data from memory. */
-export function Workspace({ session, initialState, notice, onLocked }: WorkspaceProps) {
+export function Workspace({ session, initialState, indexer, notice, onLocked }: WorkspaceProps) {
   const [state, setState] = useState<AppState>(initialState);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
   const [confirmLockUnsaved, setConfirmLockUnsaved] = useState(false);
   const [deletingEntity, setDeletingEntity] = useState<Entity | null>(null);
   const [activeView, setActiveView] = useState<AppView>('map');
+  const [mapView, setMapView] = useState<MapView>({ trail: [], kin: null });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [publishingPendingId, setPublishingPendingId] = useState<string | null>(null);
   const [showSetupWizard, setShowSetupWizard] = useState(false);
@@ -119,7 +127,6 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
   const [report, setReport] = useState<{ caseId: string } | { snapshotId: string } | null>(null);
   const [hideDueAlert, setHideDueAlert] = useState(false);
   const [hideBackupAlert, setHideBackupAlert] = useState(false);
-  const [inheritanceEntity, setInheritanceEntity] = useState<Entity | null>(null);
 
   // Toast feedback
   const [toast, setToast] = useState<string | null>(notice ?? null);
@@ -233,13 +240,28 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
   const activeDomain: WorkspaceDomain = 'default';
 
   const domainEntities = useMemo(
-    () => state.entities.filter((e) => (e.domain || 'default') === activeDomain),
+    () => inDomain(state.entities, activeDomain),
     [state.entities, activeDomain]
   );
   const domainRelations = useMemo(
-    () => state.relations.filter((r) => (r.domain || 'default') === activeDomain),
+    () => inDomain(state.relations, activeDomain),
     [state.relations, activeDomain]
   );
+  const index = useMemo(() => indexer(domainEntities, domainRelations), [indexer, domainEntities, domainRelations]);
+  const latestIndex = useRef(index);
+  // Search and link discovery are ready before they are first used. After an edit only the changed part is read.
+  useEffect(() => {
+    latestIndex.current = index;
+    const abort = new AbortController();
+    const prepare = async () => {
+      await index.prepareSearch(abort.signal);
+      await index.prepareValues(abort.signal);
+    };
+    prepare().catch((err) => {
+      if (!abort.signal.aborted) throw err;
+    });
+    return () => abort.abort();
+  }, [index]);
   const domainCases = useMemo(
     () => state.cases.filter((c) => (c.domain || 'default') === activeDomain),
     [state.cases, activeDomain]
@@ -261,8 +283,14 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
   );
 
   const focusEntity = useMemo(
-    () => (focusEntityId ? state.entities.find((e) => e.core.id === focusEntityId) || null : null),
-    [focusEntityId, state.entities]
+    () => (focusEntityId ? index.get(focusEntityId) ?? null : null),
+    [focusEntityId, index]
+  );
+
+  const snapshot = focusSnapshotContext?.snapshot;
+  const snapshotIndex = useMemo(
+    () => (snapshot ? createIndexer()(snapshot.entitiesSnapshot, snapshot.relationsSnapshot) : null),
+    [snapshot]
   );
 
   // Handlers
@@ -274,6 +302,8 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
       onboardingCompleted: true,
     }));
     setShowSetupWizard(false);
+    // Nothing to show until the user brings in data.
+    if (state.entities.length === 0) setActiveView('import');
     showToast('تم حفظ البيانات الرئيسية والفرعية بنجاح.');
   };
 
@@ -340,7 +370,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
   };
 
   const handleMerge = (keepId: string, dropId: string) => {
-    const nameOf = (id: string) => state.entities.find((e) => e.core.id === id)?.core.name;
+    const nameOf = (id: string) => index.get(id)?.core.name;
     const details = `دُمج «${nameOf(dropId)}» في «${nameOf(keepId)}».`;
     setState((prev) => withAudit(mergeEntities(prev, keepId, dropId), 'دمج سجلين', details));
     showToast(details);
@@ -385,7 +415,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
   );
 
   const handleAutoLinkAll = useCallback(
-    (newEdges: RelationEdge[]) => {
+    (newEdges: RelationEdge[], more: boolean) => {
       if (newEdges.length === 0) {
         showToast('لا توجد روابط جديدة غير مربوطة.');
         return;
@@ -394,10 +424,28 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
         ...prev,
         relations: [...prev.relations, ...newEdges],
       }));
-      showToast(`تم اكتشاف وتثبيت ${newEdges.length} رابط تلقائي جديد عبر جميع حقول القاعدة.`);
+      showToast(`تم اكتشاف وتثبيت ${newEdges.length} رابط تلقائي جديد عبر جميع حقول القاعدة.${more ? ' بقيت روابط أخرى: اضغط الزر مرة أخرى.' : ''}`);
     },
     [showToast]
   );
+
+  const handleCommitImport = async (before: readonly Entity[], updated: Entity[], summary: string) => {
+    const next = indexer(updated, domainRelations);
+    await next.prepare();
+    // On request only when there are very many people: see the button on the map.
+    const found = updated.length <= AUTO_DISCOVER_MAX ? (await discoverNewLinks(next, activePreset)).edges.length : 0;
+    // Someone edited in the meantime: storing this list would undo that edit.
+    if (latestIndex.current.entities !== before) return false;
+    setState((prev) => ({
+      ...prev,
+      entities:
+        prev.entities === before
+          ? updated
+          : [...prev.entities.filter((e) => (e.domain || 'default') !== activeDomain), ...updated],
+    }));
+    showToast(found > 0 ? `${summary} — اكتُشف ${found} رابط تلقائي جاهز في الخريطة.` : summary);
+    return true;
+  };
 
   const handleAttachHitToEntity = useCallback(
     (entityId: string, hit: BigSearchHit) => {
@@ -744,7 +792,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
       <div className="px-5 py-5 border-b border-white/10 flex items-center justify-between">
         <div>
           <div className="text-xl font-bold tracking-tight text-white">مِحور</div>
-          <div className="text-[11px] text-[#c8a256] mt-0.5">إدارة القضايا وشبكات العلاقات</div>
+          <div className="text-[11px] text-[#c8a256] mt-0.5">إدارة البيانات وشبكات العلاقات</div>
         </div>
         <button
           type="button"
@@ -844,7 +892,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
             </button>
 
             <GlobalSearch
-              entities={domainEntities}
+              index={index}
               cases={domainCases}
               archivedSnapshots={domainSnapshots}
               searchHistory={state.searchHistory}
@@ -963,8 +1011,9 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
 
           {activeView === 'map' && (
             <RelationshipMap
-              entities={domainEntities}
-              relations={domainRelations}
+              index={index}
+              view={mapView}
+              onChangeView={setMapView}
               preset={activePreset}
               onSelectEntity={(id) => {
                 setFocusSnapshotContext(null);
@@ -982,7 +1031,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
           {activeView === 'cases' && (
             <CasesView
               cases={domainCases}
-              entities={domainEntities}
+              index={index}
               preset={activePreset}
               selectedCaseId={selectedCaseId}
               onSelectCaseId={setSelectedCaseId}
@@ -1000,8 +1049,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
 
           {activeView === 'entities' && (
             <EntitiesView
-              entities={domainEntities}
-              relations={domainRelations}
+              index={index}
               preset={activePreset}
               onSelectEntity={(id) => {
                 setFocusSnapshotContext(null);
@@ -1035,7 +1083,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
 
           {activeView === 'bigsearch' && (
             <BigDbSearchView
-              entities={domainEntities}
+              index={index}
               onAttachHitToEntity={handleAttachHitToEntity}
               onCreateEntityFromHit={handleCreateEntityFromHit}
               onJumpToEntity={(id) => {
@@ -1049,29 +1097,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
           {activeView === 'import' && (
             <ImportDatabaseView
               entities={domainEntities}
-              onCommitImport={(updatedDomainEntities, summary) => {
-                const stamped = updatedDomainEntities.map((e) => ({
-                  ...e,
-                  domain: e.domain || activeDomain,
-                }));
-                const discoveredNew = materializeAutoLinks(
-                  discoverAllLinks(stamped, domainRelations, activePreset),
-                  domainRelations,
-                  'new_pairs'
-                ).length;
-                setState((prev) => {
-                  const otherDomain = prev.entities.filter((e) => (e.domain || 'default') !== activeDomain);
-                  return {
-                    ...prev,
-                    entities: [...otherDomain, ...stamped],
-                  };
-                });
-                showToast(
-                  discoveredNew > 0
-                    ? `${summary} — اكتُشف ${discoveredNew} رابط تلقائي جاهز في الخريطة.`
-                    : summary
-                );
-              }}
+              onCommitImport={handleCommitImport}
             />
           )}
 
@@ -1129,7 +1155,6 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
                 )
               }
               onAudit={(action, details) => setState((prev) => withAudit(prev, action, details))}
-              demoState={INITIAL_STATE}
               emptyState={EMPTY_STATE}
               onOpenSetupWizard={() => setShowSetupWizard(true)}
             />
@@ -1141,15 +1166,13 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
       {focusEntity && (
         <FocusDetailView
           entity={focusEntity}
-          allEntities={domainEntities}
-          relations={domainRelations}
+          index={index}
           cases={domainCases}
           archivedSnapshots={domainSnapshots}
           preset={activePreset}
           onClose={() => setFocusEntityId(null)}
           onEdit={(ent) => setEditingEntity(ent)}
           onAddConnection={(sourceId) => setRelationModalSourceId(sourceId)}
-          onOpenInheritance={(ent) => setInheritanceEntity(ent)}
           onJumpToEntity={(id) => setFocusEntityId(id)}
           onOpenCase={(caseId) => {
             setFocusEntityId(null);
@@ -1160,11 +1183,10 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
         />
       )}
 
-      {focusSnapshotContext && (
+      {focusSnapshotContext && snapshotIndex && (
         <FocusDetailView
           entity={focusSnapshotContext.entity}
-          allEntities={focusSnapshotContext.snapshot.entitiesSnapshot}
-          relations={focusSnapshotContext.snapshot.relationsSnapshot}
+          index={snapshotIndex}
           cases={[focusSnapshotContext.snapshot.caseData]}
           archivedSnapshots={[focusSnapshotContext.snapshot]}
           preset={activePreset}
@@ -1172,7 +1194,6 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
           onClose={() => setFocusSnapshotContext(null)}
           onEdit={() => {}}
           onAddConnection={() => {}}
-          onOpenInheritance={() => {}}
           onJumpToEntity={(id) => {
             const target = focusSnapshotContext.snapshot.entitiesSnapshot.find((e) => e.core.id === id);
             if (target) {
@@ -1185,13 +1206,12 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
       {reportData && <CaseReport {...reportData} preset={activePreset} onClose={closeReport} />}
 
       {showMerge && (
-        <MergeDialog entities={domainEntities} onMerge={handleMerge} onClose={() => setShowMerge(false)} />
+        <MergeDialog index={index} onMerge={handleMerge} onClose={() => setShowMerge(false)} />
       )}
 
       {showPath && (
         <PathDialog
-          entities={domainEntities}
-          relations={domainRelations}
+          index={index}
           onSelectEntity={(id) => {
             setShowPath(false);
             setFocusSnapshotContext(null);
@@ -1234,7 +1254,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
       {editingCase !== undefined && (
         <CaseModal
           caseFile={editingCase}
-          entities={domainEntities}
+          index={index}
           preset={activePreset}
           onSave={handleSaveCase}
           onClose={() => setEditingCase(undefined)}
@@ -1243,7 +1263,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
 
       {relationModalSourceId !== undefined && (
         <RelationModal
-          entities={domainEntities}
+          index={index}
           cases={domainCases}
           preset={activePreset}
           initialSourceId={relationModalSourceId || undefined}
@@ -1252,17 +1272,10 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
         />
       )}
 
-      {inheritanceEntity && (
-        <InheritanceModal
-          personName={inheritanceEntity.core.name}
-          onClose={() => setInheritanceEntity(null)}
-        />
-      )}
-
       {deletingEntity && (
         <ConfirmDialog
           title={`حذف «${deletingEntity.core.name}»؟`}
-          message="سيُنقل الكيان وروابطه وسجلاته المستوردة إلى المحذوفات، ويُزال من القضايا. يمكنك استعادته من «المحذوفات». لقطات الأرشيف لا تتأثر."
+          message="سيُنقل الكيان وروابطه وسجلاته المستوردة إلى المحذوفات، ويُزال من الملفات. يمكنك استعادته من «المحذوفات». لقطات الأرشيف لا تتأثر."
           confirmLabel="نقل إلى المحذوفات"
           onConfirm={() => handleDeleteEntity(deletingEntity)}
           onClose={() => setDeletingEntity(null)}

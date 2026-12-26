@@ -1,14 +1,15 @@
-import { useDeferredValue, useState, useMemo } from 'react';
+import { useCallback, useDeferredValue, useState } from 'react';
 import { Plus, Search, Pencil, Trash2, Eye, Sparkles, GitMerge } from 'lucide-react';
-import { Entity, EntityType, RelationEdge, WorkspacePreset } from '../types/schema';
+import { Entity, EntityType, WorkspacePreset } from '../types/schema';
 import { STATUS_META } from '../data/presets';
 import { normalizeText } from '../utils/text';
-import { discoverAllLinks } from '../utils/autoLinker';
+import { discoverLinksOf } from '../utils/autoLinker';
+import { PeopleIndex } from '../utils/peopleIndex';
+import { useAsync } from '../utils/useAsync';
 import { Avatar } from './Avatar';
 
 interface EntitiesViewProps {
-  entities: Entity[];
-  relations?: RelationEdge[];
+  index: PeopleIndex;
   preset: WorkspacePreset;
   onSelectEntity: (id: string) => void;
   onAddEntity: () => void;
@@ -20,10 +21,10 @@ interface EntitiesViewProps {
 }
 
 const PAGE_SIZE = 100;
+const NOBODY: readonly Entity[] = [];
 
 export function EntitiesView({
-  entities,
-  relations = [],
+  index,
   preset,
   onSelectEntity,
   onAddEntity,
@@ -38,31 +39,30 @@ export function EntitiesView({
   const [limit, setLimit] = useState(PAGE_SIZE);
   const deferredSearch = useDeferredValue(search);
 
-  const autoLinkCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    discoverAllLinks(entities, relations, preset).forEach((dl) => {
-      counts.set(dl.sourceId, (counts.get(dl.sourceId) || 0) + 1);
-      counts.set(dl.targetId, (counts.get(dl.targetId) || 0) + 1);
-    });
-    return counts;
-  }, [entities, relations, preset]);
+  const { value: filtered = NOBODY, done } = useAsync(
+    useCallback(
+      async (signal: AbortSignal): Promise<readonly Entity[]> => {
+        const type = filterType === 'all' ? undefined : filterType;
+        if (normalizeText(deferredSearch)) return index.search(deferredSearch, { type, signal });
+        return type ? index.entities.filter((e) => e.core.type === type) : index.entities;
+      },
+      [index, filterType, deferredSearch]
+    )
+  );
 
-  const filtered = useMemo(() => {
-    const q = normalizeText(deferredSearch);
-    return entities.filter((e) => {
-      if (filterType !== 'all' && e.core.type !== filterType) return false;
-      if (!q) return true;
-      const modeText = Object.values(e.modeFields || {}).join(' ');
-      const dynText = e.dynamicRecords
-        .map((r) => Object.values(r.fields).filter(Boolean).join(' '))
-        .join(' ');
-      const idText = Object.values(e.identifiers || {})
-        .map((v) => (Array.isArray(v) ? v.join(' ') : String(v || '')))
-        .join(' ');
-      const hay = `${e.core.name} ${e.core.nameEn || ''} ${e.core.roleLabel} ${idText} ${modeText} ${dynText} ${e.notes || ''}`;
-      return normalizeText(hay).includes(q);
-    });
-  }, [entities, filterType, deferredSearch]);
+  // Only for the rows on screen.
+  const { value: autoLinkCounts, done: counted } = useAsync(
+    useCallback(
+      async (signal: AbortSignal) => {
+        const counts = new Map<string, number>();
+        for (const e of filtered.slice(0, limit)) {
+          counts.set(e.core.id, (await discoverLinksOf(e, index, preset, signal)).length);
+        }
+        return counts;
+      },
+      [filtered, limit, index, preset]
+    )
+  );
 
   return (
     <div className="space-y-6">
@@ -162,13 +162,13 @@ export function EntitiesView({
             {filtered.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-10 text-center text-sm text-slate-500">
-                  لا توجد سجلات مطابقة لمعايير التصفية.
+                  {done ? 'لا توجد سجلات مطابقة لمعايير التصفية.' : 'جارٍ البحث...'}
                 </td>
               </tr>
             ) : (
               filtered.slice(0, limit).map((ent) => {
                 const st = STATUS_META[ent.core.status] || STATUS_META.active;
-                const linkCount = autoLinkCounts.get(ent.core.id) || 0;
+                const linkCount = autoLinkCounts?.get(ent.core.id) ?? 0;
                 return (
                   <tr key={ent.core.id} className="hover:bg-slate-50/80 transition-colors">
                     <td className="px-4 py-3">
@@ -207,7 +207,7 @@ export function EntitiesView({
                           {linkCount}
                         </button>
                       ) : (
-                        <span className="text-slate-400">0</span>
+                        <span className="text-slate-400">{counted ? 0 : '…'}</span>
                       )}
                     </td>
                     <td className="px-4 py-3 text-center tabular-nums text-xs text-slate-600">

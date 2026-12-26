@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
 import { Entity } from '../src/types/schema';
-import { discoverAllLinks } from '../src/utils/autoLinker';
+import { discoverLinksOf, discoverNewLinks } from '../src/utils/autoLinker';
 import { decodeText } from '../src/utils/decode';
 import { fieldKind } from '../src/utils/fields';
+import { createIndexer } from '../src/utils/peopleIndex';
 import { applyDatabaseImport, isDefaultLinkKey, parseTabularData, previewEntityResolution } from '../src/utils/parser';
 import { normalizeText, parseEgyptianNationalId } from '../src/utils/text';
 
@@ -15,11 +16,11 @@ const person = (id: string, name: string, identifiers = {}, modeFields = {}): En
   attachments: [],
 });
 
-const importText = (text: string, entities: Entity[] = [], keys?: string[]) => {
+const importText = async (text: string, entities: Entity[] = [], keys?: string[]) => {
   const { headers, rows } = parseTabularData(text);
   return applyDatabaseImport(
     entities,
-    previewEntityResolution(rows, entities, keys ?? headers.filter(isDefaultLinkKey)),
+    await previewEntityResolution(rows, entities, keys ?? headers.filter(isDefaultLinkKey)),
     'test'
   );
 };
@@ -44,38 +45,38 @@ test('repeated headers and extra cells keep every value', () => {
   ]);
 });
 
-test('a child is not merged into the mother or a sibling', () => {
+test('a child is not merged into the mother or a sibling', async () => {
   const db = [
     person('mother', 'سعاد حسن', { nationalId: '25001010100002' }),
     person('sibling', 'طارق علي', { nationalId: '27001010100003', motherName: 'سعاد حسن', phones: ['0100'] }),
   ];
   const csv = 'الاسم,الرقم القومي,اسم الأم,الهاتف\nكريم علي,29912120100011,سعاد حسن,0100';
-  expect(importText(csv, db)).toMatchObject({ mergedCount: 0, createdCount: 1 });
-  expect(importText(csv, db, ['الاسم', 'الرقم القومي', 'اسم الأم', 'الهاتف']).createdCount).toBe(1);
+  expect(await importText(csv, db)).toMatchObject({ mergedCount: 0, createdCount: 1 });
+  expect((await importText(csv, db, ['الاسم', 'الرقم القومي', 'اسم الأم', 'الهاتف'])).createdCount).toBe(1);
 });
 
-test('same name with another national ID stays separate even when name is a chosen key', () => {
+test('same name with another national ID stays separate even when name is a chosen key', async () => {
   const db = [person('a', 'محمد أحمد', { nationalId: '28001010100001' })];
-  expect(importText('الاسم,الرقم القومي\nمحمد أحمد,29905050100009', db, ['الاسم', 'الرقم القومي']).createdCount).toBe(1);
+  expect((await importText('الاسم,الرقم القومي\nمحمد أحمد,29905050100009', db, ['الاسم', 'الرقم القومي'])).createdCount).toBe(1);
 });
 
-test('same national ID merges, also when typed in Arabic digits', () => {
+test('same national ID merges, also when typed in Arabic digits', async () => {
   const db = [person('a', 'محمد', { nationalId: '28001010100001' })];
-  const out = importText('الاسم,الرقم القومي\nمحمد أحمد,٢٨٠٠١٠١٠١٠٠٠٠١', db);
+  const out = await importText('الاسم,الرقم القومي\nمحمد أحمد,٢٨٠٠١٠١٠١٠٠٠٠١', db);
   expect(out.mergedCount).toBe(1);
   expect(db[0].dynamicRecords.length).toBe(0);
 });
 
-test('a person repeated inside one file is created once', () => {
-  expect(importText('الاسم,الرقم القومي\nعلي,28001010100001\nعلي,28001010100001')).toMatchObject({
+test('a person repeated inside one file is created once', async () => {
+  expect(await importText('الاسم,الرقم القومي\nعلي,28001010100001\nعلي,28001010100001')).toMatchObject({
     createdCount: 1,
     mergedCount: 1,
   });
 });
 
-test('the person name is not the mother or a serial number', () => {
-  expect(importText('mother_name,name\nFatma,Ali').updatedEntities[0].core.name).toBe('Ali');
-  expect(importText('م,اسم العميل\n15,علي حسن').updatedEntities[0].core.name).toBe('علي حسن');
+test('the person name is not the mother or a serial number', async () => {
+  expect((await importText('mother_name,name\nFatma,Ali')).updatedEntities[0].core.name).toBe('Ali');
+  expect((await importText('م,اسم العميل\n15,علي حسن')).updatedEntities[0].core.name).toBe('علي حسن');
   expect(fieldKind('اسم الأم')).toBe('motherName');
   expect(fieldKind('رقم الهاتف')).toBe('phone');
   expect(fieldKind('اسم الشركة')).toBeUndefined();
@@ -92,9 +93,21 @@ test('Arabic encodings and digits', () => {
   expect(parseEgyptianNationalId('٢٨٠٠١٠١٠١٠٠٠١١')?.birthDate).toBe('1980-01-01');
 });
 
-test('a city shared by everyone creates no links, a shared phone does', () => {
+test('a city shared by everyone creates no links, a shared phone does', async () => {
   const many = Array.from({ length: 2000 }, (_, i) =>
     person(`e${i}`, `n${i}`, { phones: [`010${10000000 + Math.floor(i / 2)}`] }, { city: i % 2 ? 'القاهرة' : 'الجيزة' })
   );
-  expect(discoverAllLinks(many, []).length).toBe(1000);
+  const index = createIndexer()(many, []);
+  const { edges, more } = await discoverNewLinks(index);
+  expect([edges.length, more]).toEqual([1000, false]);
+  expect((await discoverLinksOf(many[7], index)).map((l) => l.otherEntityId)).toEqual(['e6']);
+  // Pairs that have a link already are not suggested again.
+  expect((await discoverNewLinks(createIndexer()(many, edges.slice(1)))).edges.length).toBe(1);
+});
+
+test('two shared values make one link', async () => {
+  const same = { phones: ['0100 111 2222'], motherName: 'سعاد حسن' };
+  const { edges } = await discoverNewLinks(createIndexer()([person('a', 'x', same), person('b', 'y', same)], []));
+  expect(edges).toHaveLength(1);
+  expect(edges[0].label).toContain('تطابق مشترك');
 });

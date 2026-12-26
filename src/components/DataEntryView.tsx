@@ -764,14 +764,14 @@ export function DataEntryView({
 
             <label className="block">
               <span className="text-xs font-semibold text-slate-700 block mb-1">
-                الرقم المرجعي للسجل (مثل #1040 أو MNS-003 أو الرقم القومي) *
+                الرقم المرجعي للسجل (مثل #1040 أو REF-003 أو الرقم القومي) *
               </span>
               <input
                 type="text"
                 dir="ltr"
                 value={modRefId}
                 onChange={(e) => setModRefId(e.target.value)}
-                placeholder="MNS-003 / #1042"
+                placeholder="REF-003 / #1042"
                 className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono tabular-nums"
               />
             </label>

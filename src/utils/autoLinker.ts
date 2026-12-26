@@ -1,5 +1,7 @@
 import { Entity, RelationEdge, WorkspacePreset } from '../types/schema';
 import { CORE_IDENTIFIER_OPTIONS } from '../data/presets';
+import { hashKey, type PeopleIndex } from './peopleIndex';
+import { createPauser } from './slice';
 import { normalizeText, compactValue, generateId } from './text';
 
 /** A value shared by more entities than this (a city, a department) says nothing about a link. */
@@ -191,202 +193,160 @@ function buildSuggestedLabel(fieldLabelA: string, fieldLabelB: string, value: st
   return `تطابق ${labelPart}: ${trimmedVal}`;
 }
 
+interface Holder {
+  entity: Entity;
+  entry: DiscoveredFieldEntry;
+}
+
+/** One entry per person: a value that a person has in two fields is still one shared value. */
+function holdersOf(value: string, people: Entity[], preset?: WorkspacePreset): Holder[] {
+  const holders: Holder[] = [];
+  for (const entity of new Set(people)) {
+    const entry = extractEntityFieldEntries(entity, preset).find((e) => e.normalizedValue === value);
+    if (entry) holders.push({ entity, entry });
+  }
+  return holders;
+}
+
+function describeLink(a: Holder, b: Holder, existingEdges: RelationEdge[]): DiscoveredLink {
+  const [first, second] = a.entity.core.id < b.entity.core.id ? [a, b] : [b, a];
+  const { rawValue, normalizedValue } = first.entry;
+  const shortA = shortFieldLabel(first.entry.fieldLabel);
+  return {
+    id: `auto-${pairKey(first.entity.core.id, second.entity.core.id)}-${normalizedValue}`,
+    sourceId: first.entity.core.id,
+    targetId: second.entity.core.id,
+    sourceName: first.entity.core.name,
+    targetName: second.entity.core.name,
+    fieldLabelA: first.entry.fieldLabel,
+    fieldLabelB: second.entry.fieldLabel,
+    value: rawValue,
+    normalizedValue,
+    suggestedRelationLabel: buildSuggestedLabel(first.entry.fieldLabel, second.entry.fieldLabel, rawValue),
+    alreadyLinked: existingEdges.some((rel) => {
+      const normLabel = canonicalizeValue(rel.label);
+      return (
+        normLabel.includes(normalizedValue) ||
+        (normLabel.includes(normalizeText('تطابق')) && normLabel.includes(normalizeText(shortA)))
+      );
+    }),
+    hasPairEdge: existingEdges.length > 0,
+  };
+}
+
+/** Unlinked pairs first, then unlinked matches, then phones and official numbers. */
+function byPriority(links: DiscoveredLink[]): DiscoveredLink[] {
+  const score = (d: DiscoveredLink) => {
+    const lbl = normalizeText(d.fieldLabelA);
+    const strong = lbl.includes('هاتف') || lbl.includes('قومي') || lbl.includes('جواز');
+    const medium = lbl.includes('ام') || lbl.includes('بريد') || lbl.includes('كود');
+    return (!d.hasPairEdge ? 100 : !d.alreadyLinked ? 50 : 0) + (strong ? 20 : medium ? 10 : 0);
+  };
+  return links
+    .map((link) => ({ link, score: score(link) }))
+    .sort((a, b) => b.score - a.score)
+    .map(({ link }) => link);
+}
+
+export type PersonLink = DiscoveredLink & {
+  otherEntityId: string;
+  otherEntityName: string;
+  myFieldLabel: string;
+  otherFieldLabel: string;
+};
+
+/** Everyone who shares a value with this person, in any field of either. */
+export async function discoverLinksOf(
+  entity: Entity,
+  index: PeopleIndex,
+  preset?: WorkspacePreset,
+  signal?: AbortSignal
+): Promise<PersonLink[]> {
+  await index.prepareValues(signal);
+  const links: DiscoveredLink[] = [];
+  let edges: RelationEdge[] | undefined;
+  const mine = new Map(extractEntityFieldEntries(entity, preset).map((e) => [e.normalizedValue, e]));
+  for (const [value, entry] of mine) {
+    const holding = index.maybeHolding(value);
+    if (holding.length < 2 || holding.length > MAX_SHARED_ENTITIES) continue;
+    for (const other of holdersOf(value, holding, preset)) {
+      if (other.entity.core.id === entity.core.id) continue;
+      edges ??= index.relationsOf(entity.core.id);
+      const otherId = other.entity.core.id;
+      const existing = edges.filter((r) => r.sourceId === otherId || r.targetId === otherId);
+      links.push(describeLink({ entity, entry }, other, existing));
+    }
+  }
+  return byPriority(links).map((d) => {
+    const isSource = d.sourceId === entity.core.id;
+    return {
+      ...d,
+      otherEntityId: isSource ? d.targetId : d.sourceId,
+      otherEntityName: isSource ? d.targetName : d.sourceName,
+      myFieldLabel: isSource ? d.fieldLabelA : d.fieldLabelB,
+      otherFieldLabel: isSource ? d.fieldLabelB : d.fieldLabelA,
+    };
+  });
+}
+
+/** New links per run. Each is a stored record, so the rest waits for the next run. */
+export const MAX_NEW_LINKS = 100_000;
+
 /**
- * Scan EVERY entity across ALL fields (identifiers, modeFields, dynamicRecords)
- * and return every discovered cross-entity match.
+ * One suggested link for every pair in the whole database that shares a value and has no link yet.
+ * All values that a pair shares go into that one link, so the map stays readable.
  */
-export function discoverAllLinks(
-  entities: Entity[],
-  relations: RelationEdge[],
-  preset?: WorkspacePreset
-): DiscoveredLink[] {
-  if (entities.length < 2) return [];
+export async function discoverNewLinks(
+  index: PeopleIndex,
+  preset?: WorkspacePreset,
+  signal?: AbortSignal
+): Promise<{ edges: RelationEdge[]; more: boolean }> {
+  const pause = createPauser(signal);
+  const linked = new Set<number>();
+  for (const r of index.relations) {
+    linked.add(hashKey(pairKey(r.sourceId, r.targetId)));
+    await pause();
+  }
 
-  // Index normalized values -> list of (entity, entry)
-  const invertedIndex = new Map<
-    string,
-    Array<{ entity: Entity; entry: DiscoveredFieldEntry }>
-  >();
-
-  entities.forEach((entity) => {
-    const entries = extractEntityFieldEntries(entity, preset);
-    entries.forEach((entry) => {
-      const list = invertedIndex.get(entry.normalizedValue);
-      if (list) list.push({ entity, entry });
-      else invertedIndex.set(entry.normalizedValue, [{ entity, entry }]);
-    });
-  });
-
-  // Pre-compute existing pair edges for O(1) lookup
-  const pairEdgesMap = new Map<string, RelationEdge[]>();
-  relations.forEach((rel) => {
-    const pk = pairKey(rel.sourceId, rel.targetId);
-    const list = pairEdgesMap.get(pk);
-    if (list) list.push(rel);
-    else pairEdgesMap.set(pk, [rel]);
-  });
-
-  const seenPairValues = new Set<string>();
-  const discovered: DiscoveredLink[] = [];
-
-  invertedIndex.forEach((bucket, normalizedValue) => {
-    if (bucket.length < 2) return;
-
-    const uniqueEntityIds = new Set(bucket.map((b) => b.entity.core.id));
-    if (uniqueEntityIds.size < 2 || uniqueEntityIds.size > MAX_SHARED_ENTITIES) return;
-
-    for (let i = 0; i < bucket.length; i++) {
-      for (let j = i + 1; j < bucket.length; j++) {
-        const a = bucket[i];
-        const b = bucket[j];
-        if (a.entity.core.id === b.entity.core.id) continue;
-
-        const isOrdered = a.entity.core.id < b.entity.core.id;
-        const first = isOrdered ? a : b;
-        const second = isOrdered ? b : a;
-        const pk = pairKey(first.entity.core.id, second.entity.core.id);
-        const dedupKey = `${pk}::${normalizedValue}`;
-        if (seenPairValues.has(dedupKey)) continue;
-        seenPairValues.add(dedupKey);
-
-        const existingEdges = pairEdgesMap.get(pk) || [];
-        const hasPairEdge = existingEdges.length > 0;
-        const shortA = shortFieldLabel(first.entry.fieldLabel);
-        const alreadyLinked = existingEdges.some((rel) => {
-          const normLabel = canonicalizeValue(rel.label);
-          return (
-            normLabel.includes(normalizedValue) ||
-            (normLabel.includes(normalizeText('تطابق')) &&
-              normLabel.includes(normalizeText(shortA)))
-          );
-        });
-
-        discovered.push({
-          id: `auto-${pk}-${normalizedValue.slice(0, 16)}`,
-          sourceId: first.entity.core.id,
-          targetId: second.entity.core.id,
-          sourceName: first.entity.core.name,
-          targetName: second.entity.core.name,
-          fieldLabelA: first.entry.fieldLabel,
-          fieldLabelB: second.entry.fieldLabel,
-          value: first.entry.rawValue,
-          normalizedValue,
-          suggestedRelationLabel: buildSuggestedLabel(
-            first.entry.fieldLabel,
-            second.entry.fieldLabel,
-            first.entry.rawValue
-          ),
-          alreadyLinked,
-          hasPairEdge,
-        });
+  const byPair = new Map<string, DiscoveredLink[]>();
+  let more = false;
+  for await (const { hash, people } of index.sharedValues(MAX_SHARED_ENTITIES, signal)) {
+    const values = new Set(extractEntityFieldEntries(people[0]).map((e) => e.normalizedValue));
+    for (const value of values) {
+      if (hashKey(value) !== hash) continue;
+      const holders = holdersOf(value, people, preset);
+      for (let i = 0; i < holders.length; i++) {
+        for (let j = i + 1; j < holders.length; j++) {
+          const pair = pairKey(holders[i].entity.core.id, holders[j].entity.core.id);
+          if (linked.has(hashKey(pair))) continue;
+          const found = byPair.get(pair);
+          if (found) found.push(describeLink(holders[i], holders[j], []));
+          else if (byPair.size < MAX_NEW_LINKS) byPair.set(pair, [describeLink(holders[i], holders[j], [])]);
+          else more = true;
+        }
       }
     }
-  });
-
-  // Prioritize unlinked pairs first, then unlinked exact matches, then identifiers/phones/nationalIds
-  const priorityScore = (d: DiscoveredLink) => {
-    let score = 0;
-    if (!d.hasPairEdge) score += 100;
-    else if (!d.alreadyLinked) score += 50;
-    const lbl = normalizeText(d.fieldLabelA);
-    if (lbl.includes('هاتف') || lbl.includes('قومي') || lbl.includes('جواز')) score += 20;
-    else if (lbl.includes('ام') || lbl.includes('بريد') || lbl.includes('كود')) score += 10;
-    return score;
-  };
-
-  return discovered.sort((a, b) => priorityScore(b) - priorityScore(a));
-}
-
-/**
- * Return all discovered cross-field matches involving a single entity.
- */
-export function discoverLinksForEntity(
-  entityId: string,
-  entities: Entity[],
-  relations: RelationEdge[],
-  preset?: WorkspacePreset
-): Array<
-  DiscoveredLink & {
-    otherEntityId: string;
-    otherEntityName: string;
-    myFieldLabel: string;
-    otherFieldLabel: string;
-  }
-> {
-  return discoverAllLinks(entities, relations, preset)
-    .filter((d) => d.sourceId === entityId || d.targetId === entityId)
-    .map((d) => {
-      const isSource = d.sourceId === entityId;
-      return {
-        ...d,
-        otherEntityId: isSource ? d.targetId : d.sourceId,
-        otherEntityName: isSource ? d.targetName : d.sourceName,
-        myFieldLabel: isSource ? d.fieldLabelA : d.fieldLabelB,
-        otherFieldLabel: isSource ? d.fieldLabelB : d.fieldLabelA,
-      };
-    });
-}
-
-/**
- * Materialize discovered cross-field links into RelationEdge objects.
- * Groups multiple shared fields between the same unlinked pair into ONE clean edge
- * so the map remains uncluttered and highly readable.
- */
-export function materializeAutoLinks(
-  discovered: DiscoveredLink[],
-  existingRelations: RelationEdge[],
-  mode: 'new_pairs' | 'all_unlinked' = 'new_pairs'
-): RelationEdge[] {
-  const existingPairs = new Set(existingRelations.map((r) => pairKey(r.sourceId, r.targetId)));
-  const candidates = discovered.filter((d) =>
-    mode === 'new_pairs' ? !d.hasPairEdge && !existingPairs.has(pairKey(d.sourceId, d.targetId)) : !d.alreadyLinked
-  );
-
-  if (mode === 'all_unlinked') {
-    return candidates.map((d) => ({
-      domain: 'default',
-      id: generateId('rel-auto'),
-      sourceId: d.sourceId,
-      targetId: d.targetId,
-      label: d.suggestedRelationLabel,
-      strength: 'suspected',
-      notes: `رابط مُكتشف تلقائياً نتيجة تطابق القيمة «${d.value}» بين (${d.fieldLabelA}) و(${d.fieldLabelB}).`,
-    }));
   }
 
-  // Group by pair so each newly connected pair gets 1 crisp summary edge
-  const grouped = new Map<string, DiscoveredLink[]>();
-  candidates.forEach((d) => {
-    const pk = pairKey(d.sourceId, d.targetId);
-    const list = grouped.get(pk);
-    if (list) list.push(d);
-    else grouped.set(pk, [d]);
-  });
-
-  const newEdges: RelationEdge[] = [];
-  grouped.forEach((items) => {
+  const edges: RelationEdge[] = [];
+  for (const found of byPair.values()) {
+    const items = byPriority(found);
     const first = items[0];
-    const uniqueLabels = Array.from(
-      new Set(items.map((item) => shortFieldLabel(item.fieldLabelA)))
-    );
-    const label =
-      items.length === 1
-        ? first.suggestedRelationLabel
-        : `تطابق مشترك (${uniqueLabels.slice(0, 2).join('، ')}${uniqueLabels.length > 2 ? ` +${uniqueLabels.length - 2}` : ''})`;
-    const details = items
-      .map((item) => `${shortFieldLabel(item.fieldLabelA)}: ${item.value}`)
-      .join(' | ');
-
-    newEdges.push({
+    const labels = [...new Set(items.map((item) => shortFieldLabel(item.fieldLabelA)))];
+    const details = items.map((item) => `${shortFieldLabel(item.fieldLabelA)}: ${item.value}`).join(' | ');
+    edges.push({
       domain: 'default',
       id: generateId('rel-auto'),
       sourceId: first.sourceId,
       targetId: first.targetId,
-      label,
+      label:
+        items.length === 1
+          ? first.suggestedRelationLabel
+          : `تطابق مشترك (${labels.slice(0, 2).join('، ')}${labels.length > 2 ? ` +${labels.length - 2}` : ''})`,
       strength: 'suspected',
       notes: `رابط مُكتشف تلقائياً عبر ${items.length} حقل مشترك: ${details}`,
     });
-  });
-
-  return newEdges;
+    await pause();
+  }
+  return { edges, more };
 }

@@ -1,10 +1,22 @@
-import { PublicInfo, SealedForAdmin, VaultRecord } from './vault';
+import { AppState } from '../types/schema';
+import {
+  openState,
+  PublicInfo,
+  Sealed,
+  SealedForAdmin,
+  SealedState,
+  sealState,
+  StoredPieces,
+  VaultKeys,
+  VaultRecord,
+} from './vault';
 
 const DB_NAME = 'mihwar_intelligence_db';
 const DB_VERSION = 1;
 const STORE_NAME = 'workspace';
 const VAULT_KEY = 'vault_v2';
 const INBOX_PREFIX = 'inbox:';
+const PIECE_PREFIX = 'piece:';
 /** Written by versions that did not encrypt */
 const LEGACY_KEY = 'primary_state_v1';
 const LEGACY_LOCAL_KEY = 'mihwar_workspace_state_v1';
@@ -51,12 +63,58 @@ export function loadVault(): Promise<VaultRecord | undefined> {
   return inTransaction('readonly', (store) => store.get(VAULT_KEY) as IDBRequest<VaultRecord | undefined>);
 }
 
-/** Saves the vault and, in the same step, drops the staff entries that are now inside it. */
-export function saveVault(record: VaultRecord, mergedInboxKeys: string[] = []): Promise<void> {
+/** Saves the main record and, in the same step, drops what it no longer needs. */
+export function saveVault(record: VaultRecord, dropKeys: string[] = []): Promise<void> {
   return inTransaction('readwrite', (store) => {
     store.put(record, VAULT_KEY);
-    mergedInboxKeys.forEach((key) => store.delete(key));
+    dropKeys.forEach((key) => store.delete(key));
   });
+}
+
+/**
+ * New pieces are written next to the old ones. The main record switches to them in one step at
+ * the end, so a crash or a full disk at any moment leaves the previous save complete.
+ */
+export async function saveState(
+  record: VaultRecord,
+  keys: VaultKeys,
+  state: AppState,
+  stored: StoredPieces,
+  mergedInboxKeys: string[] = []
+): Promise<SealedState> {
+  const added: string[] = [];
+  try {
+    const next = await sealState(record, keys, state, stored, async (id, piece) => {
+      added.push(PIECE_PREFIX + id);
+      await inTransaction('readwrite', (store) => {
+        store.put(piece, PIECE_PREFIX + id);
+      });
+    });
+    const inUse = new Set(next.stored.values());
+    const replaced = [...stored.values()].filter((id) => !inUse.has(id)).map((id) => PIECE_PREFIX + id);
+    await saveVault(next.record, [...mergedInboxKeys, ...replaced]);
+    return next;
+  } catch (err) {
+    // Free the space again. If this fails too, removeStrayPieces does it at the next unlock.
+    await inTransaction('readwrite', (store) => added.forEach((key) => store.delete(key))).catch(() => {});
+    throw err;
+  }
+}
+
+export function loadState(record: VaultRecord, keys: VaultKeys): Promise<{ state: AppState; stored: StoredPieces }> {
+  return openState(record, keys, async (id) => {
+    const piece = await inTransaction('readonly', (store) => store.get(PIECE_PREFIX + id) as IDBRequest<Sealed>);
+    if (!piece) throw new Error('جزء من البيانات المحفوظة مفقود');
+    return piece;
+  });
+}
+
+/** Deletes pieces that an interrupted save left behind. */
+export async function removeStrayPieces(stored: StoredPieces): Promise<void> {
+  const inUse = new Set([...stored.values()].map((id) => PIECE_PREFIX + id));
+  const range = IDBKeyRange.bound(PIECE_PREFIX, `${PIECE_PREFIX}\uffff`);
+  const stray = (await inTransaction('readonly', (store) => store.getAllKeys(range))).filter((k) => !inUse.has(String(k)));
+  if (stray.length > 0) await inTransaction('readwrite', (store) => stray.forEach((key) => store.delete(key)));
 }
 
 export async function loadInbox(): Promise<InboxEntry[]> {

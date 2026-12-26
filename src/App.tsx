@@ -1,15 +1,18 @@
 import { useEffect, useState } from 'react';
 import { AppState } from './types/schema';
-import { EMPTY_STATE, INITIAL_STATE } from './data/seed';
+import { EMPTY_STATE } from './data/seed';
 import {
   addToInbox,
   loadInbox,
   loadLegacyState,
+  loadState,
   loadVault,
   removeLegacyState,
-  saveVault,
+  removeStrayPieces,
+  saveState,
 } from './utils/storage';
-import { createVault, openSealed, sealForAdmin, sealState, unlockVault, VaultRecord } from './utils/vault';
+import { createVault, openSealed, sealForAdmin, unlockVault, VaultRecord } from './utils/vault';
+import { createIndexer, Indexer } from './utils/peopleIndex';
 import { VaultSession } from './utils/session';
 import { normalizeState } from './utils/migrate';
 import { isLegacyPassword, legacyPasswordHash } from './utils/auth';
@@ -25,7 +28,7 @@ type Phase =
   | { name: 'setup'; legacy: unknown }
   | { name: 'locked'; record: VaultRecord }
   | { name: 'data_entry'; record: VaultRecord }
-  | { name: 'unlocked'; session: VaultSession; state: AppState; notice?: string };
+  | { name: 'unlocked'; session: VaultSession; state: AppState; indexer: Indexer; notice?: string };
 
 const isSupported = window.isSecureContext && Boolean(crypto.subtle && navigator.locks);
 
@@ -66,6 +69,8 @@ export default function App() {
   };
 
   useEffect(() => {
+    // Asks the browser not to clear the data by itself when the disk runs low.
+    void navigator.storage?.persist?.();
     void onlyWindow.then(() => {
       setHasLock(true);
       return load();
@@ -79,8 +84,9 @@ export default function App() {
 
   /** Throws WrongPasswordError when the password does not open the vault. */
   const unlock = async (current: VaultRecord, password: string) => {
-    const { keys, state: raw } = await unlockVault(current, password);
-    let state = normalizeState(raw);
+    const keys = await unlockVault(current, password);
+    const opened = await loadState(current, keys);
+    let { state } = opened;
 
     const submissions: StaffSubmission[] = [];
     const mergedKeys: string[] = [];
@@ -88,22 +94,28 @@ export default function App() {
     for (const { key, item } of await loadInbox()) {
       try {
         const submission = (await openSealed(keys, item)) as StaffSubmission;
-        state = mergeSubmissions(state, [submission]);
+        // A damaged one throws here, alone. All of them are merged together below.
+        mergeSubmissions({ ...state, entities: [] }, [submission]);
         submissions.push(submission);
         mergedKeys.push(key);
       } catch {
         unreadable++; // Stays in the inbox: nothing a member of staff sent is dropped silently.
       }
     }
+    state = mergeSubmissions(state, submissions);
     state = {
       ...state,
       nextRefNumber: Math.max(state.nextRefNumber, current.publicInfo.nextRefNumber),
       auditLog: [auditEntry('المدير (Admin)', 'تسجيل دخول المدير', 'تم فتح لوحة الإدارة الكاملة.'), ...state.auditLog],
     };
-    const next = await sealState(current, keys, state);
-    await saveVault(next, mergedKeys);
+    const next = await saveState(current, keys, state, opened.stored, mergedKeys);
+    await removeStrayPieces(next.stored);
     // The encrypted copy opened, so an unencrypted one left behind is no longer needed.
     await removeLegacyState();
+
+    // Built here, while the button still says that the program is opening.
+    const indexer = createIndexer();
+    await indexer(state.entities, state.relations).prepare();
 
     const notices = [
       submissions.length > 0 && `وصل ${submissions.length} طلب جديد من موظفي الإدخال.`,
@@ -111,8 +123,9 @@ export default function App() {
     ].filter(Boolean);
     setPhase({
       name: 'unlocked',
-      session: new VaultSession(next, keys),
+      session: new VaultSession(next.record, keys, next.stored),
       state,
+      indexer,
       notice: notices.join(' ') || undefined,
     });
   };
@@ -162,12 +175,12 @@ export default function App() {
         <SetupVault
           hasLegacyData={legacy !== undefined}
           needsOldPassword={oldHash !== null}
-          onCreate={async ({ password, oldPassword, withDemoData }) => {
+          onCreate={async ({ password, oldPassword }) => {
             if (oldHash && !isLegacyPassword(oldPassword, oldHash)) return 'كلمة المرور الحالية غير صحيحة.';
             try {
-              const initial =
-                legacy !== undefined ? normalizeState(legacy) : withDemoData ? INITIAL_STATE : EMPTY_STATE;
-              await saveVault(await createVault(password, initial));
+              const initial = legacy !== undefined ? normalizeState(legacy) : EMPTY_STATE;
+              const vault = await createVault(password);
+              await saveState(vault.record, vault.keys, initial, new Map());
               // Read back from disk before unlock() removes the unencrypted copy.
               const saved = await loadVault();
               if (!saved) throw new Error('لم تُحفظ البيانات');
@@ -213,6 +226,7 @@ export default function App() {
         <Workspace
           session={phase.session}
           initialState={phase.state}
+          indexer={phase.indexer}
           notice={phase.notice}
           onLocked={() => setPhase({ name: 'locked', record: phase.session.record })}
         />

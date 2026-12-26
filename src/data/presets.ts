@@ -22,7 +22,7 @@ export const DEFAULT_CUSTOM_PRESET: WorkspacePreset = {
   description: 'تحديد البيانات الرئيسية والفرعية وتسمية الحقول والعلاقات بحرية تامة وفق طبيعة عملك.',
   primaryIdentifiers: ['phones', 'nationalId'],
   labels: {
-    cases: 'الملفات والقضايا',
+    cases: 'الملفات',
     caseSingular: 'ملف',
     mainEntity: 'الكيان الرئيسي',
     entities: 'قاعدة الكيانات',
@@ -34,10 +34,10 @@ export const DEFAULT_CUSTOM_PRESET: WorkspacePreset = {
   customFields: [
     { key: 'custom1', label: 'الصفة / الدور التفصيلي', placeholder: 'أدخل الصفة أو المسمى', isPrimary: true },
     { key: 'custom2', label: 'الجهة / القسم المرتبط', placeholder: 'أدخل الجهة أو القسم', isPrimary: true },
-    { key: 'custom3', label: 'الرقم المرجعي / المستند', placeholder: 'مثال: رقم الملف أو التوكيل', isPrimary: false },
+    { key: 'custom3', label: 'الرقم المرجعي / المستند', placeholder: 'مثال: رقم الملف أو المستند', isPrimary: false },
     { key: 'custom4', label: 'ملاحظة تصنيفية فرعية', placeholder: 'معلومة إضافية اختيارية', isPrimary: false },
   ],
-  relationSuggestions: ['مرتبط بـ', 'تابع لـ', 'شريك', 'قريب', 'مسؤول', 'شاهد', 'مصدر', 'مرجع'],
+  relationSuggestions: ['مرتبط بـ', 'تابع لـ', 'شريك', 'قريب', 'مسؤول', 'مصدر', 'مرجع'],
   defaultCategories: ['رئيسي', 'متابعة', 'ميداني', 'إداري'],
 };
 
@@ -68,7 +68,7 @@ export const STATUS_META: Record<
     dotColor: '#b48a3e',
   },
   suspect: {
-    label: 'مشكوك فيه',
+    label: 'يحتاج مراجعة',
     ringClass: 'ring-amber-600',
     textClass: 'text-amber-800',
     dotColor: '#b45309',
@@ -101,11 +101,11 @@ export const PRIORITY_LABELS: Record<string, { label: string; textClass: string 
 };
 
 export const EVENT_TYPE_LABELS: Record<string, string> = {
-  session: 'جلسة',
+  session: 'موعد',
   document: 'مستند',
-  decision: 'قرار / حكم',
+  decision: 'قرار',
   meeting: 'اجتماع',
-  evidence: 'دليل / تحريات',
+  evidence: 'مرفق / مرجع',
 };
 
 export const ENTITY_TYPE_LABELS: Record<string, string> = {

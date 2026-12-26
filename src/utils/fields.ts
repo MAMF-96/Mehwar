@@ -26,7 +26,15 @@ const PATTERNS: Array<[FieldKind, RegExp]> = [
 
 const NOT_A_PERSON = /ملف|شركه|قسم|مستخدم|بنك|مدينه|شارع|الاب$|الزوج/;
 
+const known = new Map<string, FieldKind | undefined>();
+
+/** Remembered, because the same few headers come back in every row of a file. */
 export function fieldKind(header: string): FieldKind | undefined {
+  if (!known.has(header)) known.set(header, detectKind(header));
+  return known.get(header);
+}
+
+function detectKind(header: string): FieldKind | undefined {
   const h = normalizeText(header).replace(/[_\-.]+/g, ' ').replace(/\s+/g, ' ');
   const kind = PATTERNS.find(([, re]) => re.test(h))?.[0];
   return kind === 'name' && NOT_A_PERSON.test(h) ? undefined : kind;

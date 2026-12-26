@@ -121,7 +121,7 @@ export function OnboardingWizard({
                 />
               </label>
               <label className="block">
-                <span className="text-xs font-semibold text-slate-700 block mb-1">مسمى الملفات / القضايا</span>
+                <span className="text-xs font-semibold text-slate-700 block mb-1">مسمى الملفات</span>
                 <input
                   type="text"
                   value={labels.cases}
@@ -224,7 +224,7 @@ export function OnboardingWizard({
             <div>
               <h2 className="text-base font-bold text-[#0f1f3d]">3. الحقول المخصصة الإضافية</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                أضف أي حقول خاصة بطبيعة عملك (مثل: رقم التوكيل، المسمى الوظيفي، كود العملية، الإحداثيات...) وحدد موقعها كـ رئيسي أو فرعي.
+                أضف أي حقول خاصة بطبيعة عملك (مثل: رقم العضوية، القسم، التصنيف، الإحداثيات...) وحدد موقعها كـ رئيسي أو فرعي.
               </p>
             </div>
 

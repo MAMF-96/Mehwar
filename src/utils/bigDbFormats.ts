@@ -1,4 +1,8 @@
+import { createTextDecoder, decodeText } from './decode';
 import { uniqueHeaders } from './delimited';
+import { parseTabularData } from './parser';
+import { createReaderFor } from './records';
+import { createPauser } from './slice';
 
 export type DbFormatCategory = 'text' | 'sql_dump' | 'xml' | 'excel' | 'sqlite' | 'access';
 
@@ -82,160 +86,6 @@ async function getSqlJs() {
     sqlJsPromise.catch(() => (sqlJsPromise = null));
   }
   return sqlJsPromise;
-}
-
-export async function createDemoSqliteFile(): Promise<{ blob: Blob; file: File }> {
-  const SQL = await getSqlJs();
-  const db = new SQL.Database();
-  db.run(`
-    CREATE TABLE vehicles (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      owner_name TEXT,
-      national_id TEXT,
-      phone TEXT,
-      plate_number TEXT,
-      city TEXT,
-      notes TEXT
-    );
-    CREATE TABLE licenses (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      entity_name TEXT,
-      code TEXT,
-      issue_date TEXT,
-      status TEXT,
-      notes TEXT
-    );
-  `);
-
-  const insertVeh = db.prepare(
-    'INSERT INTO vehicles (owner_name, national_id, phone, plate_number, city, notes) VALUES (?, ?, ?, ?, ?, ?)'
-  );
-  insertVeh.run([
-    'عمر طارق المنصوري',
-    '30001090103152',
-    '01288904321',
-    'س ط ر 4812',
-    'الجيزة — المهندسين',
-    'رخصة سارية حتى 2028',
-  ]);
-  insertVeh.run([
-    'خالد عبدالرحمن المنصوري',
-    '27809150102217',
-    '01119044521',
-    'ق هـ م 9082',
-    'القاهرة الجديدة — التجمع',
-    'لوحة رُصدت بمحيط مكتب التوثيق',
-  ]);
-  const firstNames = ['أحمد', 'محمد', 'محمود', 'ياسر', 'كريم', 'هشام', 'مصطفى', 'شريف'];
-  const lastNames = ['علي', 'حسن', 'سليمان', 'رضوان', 'البدري', 'عطية', 'صالح', 'حمدي'];
-  db.run('BEGIN TRANSACTION');
-  for (let i = 1; i <= 5000; i++) {
-    insertVeh.run([
-      `${firstNames[i % firstNames.length]} ${lastNames[(i * 3) % lastNames.length]}`,
-      `2${80 + (i % 20)}05${String((i % 27) + 1).padStart(2, '0')}010${String(10000 + i)}`,
-      `010${String(10000000 + ((i * 7919) % 89999999))}`,
-      `أ ب ج ${1000 + (i % 8999)}`,
-      i % 2 === 0 ? 'القاهرة' : 'الجيزة',
-      'مركبة مسجلة اعتيادية',
-    ]);
-  }
-  db.run('COMMIT');
-  insertVeh.free();
-
-  const insertLic = db.prepare(
-    'INSERT INTO licenses (entity_name, code, issue_date, status, notes) VALUES (?, ?, ?, ?, ?)'
-  );
-  insertLic.run([
-    'شركة المنصوري للتطوير العقاري',
-    'CR-88412',
-    '2019-04-12',
-    'سارية',
-    'سجل تجاري مرتبط بحسابات الربع الرابع',
-  ]);
-  insertLic.run([
-    'المستشار طارق عبدالرحمن المنصوري',
-    '4128 / ب لسنة 2024',
-    '2024-03-01',
-    'موثق',
-    'توكيل رسمي — مكتب توثيق الدقي',
-  ]);
-  insertLic.free();
-
-  const bytes = db.export();
-  db.close();
-  const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-  const blob = new Blob([ab], { type: 'application/x-sqlite3' });
-  const file = new File([blob], 'سجل_المركبات_والتراخيص_2026.sqlite', {
-    type: 'application/x-sqlite3',
-    lastModified: Date.now(),
-  });
-  return { blob, file };
-}
-
-export async function createDemoExcelFile(): Promise<{ blob: Blob; file: File }> {
-  const XLSX = await import('xlsx');
-  const wb = XLSX.utils.book_new();
-
-  const sheet1Rows: Array<Record<string, string>> = [
-    {
-      الاسم: 'طارق عبدالرحمن المنصوري',
-      'الرقم القومي': '27403110101453',
-      'رقم الهاتف': '01224568901',
-      'اسم الأم': 'سعاد حسن الشاذلي',
-      'رقم المشهر': 'NOTARY-4128',
-      ملاحظة: 'توكيل عام رسمي موثق',
-    },
-    {
-      الاسم: 'سعاد حسن الشاذلي',
-      'الرقم القومي': '25408220100728',
-      'رقم الهاتف': '01003457812',
-      'اسم الأم': 'أمينة عبدالفتاح العطار',
-      'رقم المشهر': 'NOTARY-2190',
-      ملاحظة: 'عقار شارع شهاب المهندسين',
-    },
-  ];
-  for (let i = 1; i <= 2500; i++) {
-    sheet1Rows.push({
-      الاسم: `مالك عقار رقم ${i}`,
-      'الرقم القومي': `2850101010${String(1000 + i).slice(-4)}`,
-      'رقم الهاتف': `012${String(10000000 + ((i * 3571) % 89999999))}`,
-      'اسم الأم': `فاطمة حسن ${i % 40}`,
-      'رقم المشهر': `NOTARY-${10000 + i}`,
-      ملاحظة: 'سجل موثق اعتيادي',
-    });
-  }
-
-  const sheet2Rows: Array<Record<string, string>> = [
-    {
-      المالك: 'شركة المنصوري للتطوير العقاري',
-      'الكود المرجعي': 'CR-88412',
-      العنوان: 'القرية الذكية — مبنى B14، الجيزة',
-      'رقم الهاتف': '0233049812',
-      ملاحظة: 'أصل رئيسي ضمن ملف التركة',
-    },
-    {
-      المالك: 'خالد عبدالرحمن المنصوري',
-      'الكود المرجعي': '9082 / ج لسنة 2023',
-      العنوان: 'التجمع الخامس — القاهرة الجديدة',
-      'رقم الهاتف': '01119044521',
-      ملاحظة: 'تصرف مطعون عليه بالتزوير',
-    },
-  ];
-
-  const ws1 = XLSX.utils.json_to_sheet(sheet1Rows);
-  const ws2 = XLSX.utils.json_to_sheet(sheet2Rows);
-  XLSX.utils.book_append_sheet(wb, ws1, 'توكيلات_موثقة');
-  XLSX.utils.book_append_sheet(wb, ws2, 'عقارات_وملكيات');
-
-  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
-  const blob = new Blob([out], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
-  const file = new File([blob], 'سجل_الشهر_العقاري_2024.xlsx', {
-    type: blob.type,
-    lastModified: Date.now(),
-  });
-  return { blob, file };
 }
 
 /** Date cells hold a calendar date without a time zone, so read them in UTC. */
@@ -332,26 +182,51 @@ export async function readBinaryDatabase(file: File, onRow: BinaryRowHandler): P
   }
 }
 
-/** More rows than this belong in the file search, not in the encrypted workspace. */
-export const MAX_IMPORT_ROWS = 20_000;
+/** More rows than this belong in the file search: all people are in memory while the program is open. */
+export const MAX_IMPORT_ROWS = 1_000_000;
+/** An Excel file is unpacked in memory as a whole, which takes many times its size. */
+export const MAX_EXCEL_IMPORT_ROWS = 200_000;
+
+const TEXT_CHUNK = 256 * 1024;
 
 export interface ImportTable {
   name: string;
   headers: string[];
   rows: Array<Record<string, string>>;
-  /** Can be higher than rows.length: rows past MAX_IMPORT_ROWS are counted, not kept. */
+  /** Can be higher than rows.length: rows past the limit are counted, not kept. */
   totalRows: number;
 }
 
-/** Sheets of an Excel file, or tables of a SQLite or Access database. Empty ones are left out. */
-export async function readImportTables(file: File): Promise<ImportTable[]> {
+export const importLimit = (fileName: string): number =>
+  EXT_TO_FORMAT[getFileExt(fileName)]?.category === 'excel' ? MAX_EXCEL_IMPORT_ROWS : MAX_IMPORT_ROWS;
+
+async function readRows(file: File, onRow: (fields: Record<string, string>, name: string) => boolean): Promise<void> {
+  const ext = getFileExt(file.name);
+  if (isBinaryDbFormat(file.name)) return readBinaryDatabase(file, onRow);
+  if (ext !== 'csv' && ext !== 'tsv') {
+    for (const row of parseTabularData(decodeText(await file.arrayBuffer())).rows) onRow(row, file.name);
+    return;
+  }
+  const decoder = createTextDecoder();
+  const reader = createReaderFor(ext, (fields) => void onRow(fields, file.name));
+  const pause = createPauser();
+  for (let at = 0; at < file.size; at += TEXT_CHUNK) {
+    const bytes = new Uint8Array(await file.slice(at, at + TEXT_CHUNK).arrayBuffer());
+    reader.push(decoder.decode(bytes, at + TEXT_CHUNK >= file.size));
+    await pause();
+  }
+  reader.end();
+}
+
+/** Sheets of an Excel file, tables of a SQLite or Access database, or a text file as one table. Empty ones are left out. */
+export async function readImportTables(file: File, maxRows = importLimit(file.name)): Promise<ImportTable[]> {
   const tables = new Map<string, ImportTable & { headerSet: Set<string> }>();
-  await readBinaryDatabase(file, (fields, name) => {
+  await readRows(file, (fields, name) => {
     let table = tables.get(name);
     if (!table) tables.set(name, (table = { name, headers: [], headerSet: new Set(), rows: [], totalRows: 0 }));
     if (!Object.values(fields).some(Boolean)) return true;
     table.totalRows++;
-    if (table.rows.length < MAX_IMPORT_ROWS) {
+    if (table.rows.length < maxRows) {
       Object.keys(fields).forEach((h) => table.headerSet.add(h));
       table.rows.push(fields);
     }

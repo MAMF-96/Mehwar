@@ -2,21 +2,18 @@ import { ExternalDbFileMeta } from '../types/schema';
 import {
   getFileExt,
   isSupportedDbFile,
-  createDemoExcelFile,
-  createDemoSqliteFile,
 } from './bigDbFormats';
 
 export { isSupportedDbFile };
 
 const BIG_DB_NAME = 'mihwar_bigdb_catalog_v1';
-const BIG_DB_VERSION = 1;
+const BIG_DB_VERSION = 2;
 const STORE_META = 'file_catalog';
 const STORE_HANDLES = 'file_handles';
-const STORE_DEMO_BLOBS = 'demo_blobs';
 
 export interface StoredFileEntry {
   meta: ExternalDbFileMeta;
-  /** Available for current session (drag-drop / <input type="file">) or reconstructed from handle/demo */
+  /** Available for current session (drag-drop / <input type="file">) or reconstructed from handle */
   file?: File;
 }
 
@@ -33,8 +30,15 @@ function openBigDB(): Promise<IDBDatabase | null> {
         if (!db.objectStoreNames.contains(STORE_HANDLES)) {
           db.createObjectStore(STORE_HANDLES);
         }
-        if (!db.objectStoreNames.contains(STORE_DEMO_BLOBS)) {
-          db.createObjectStore(STORE_DEMO_BLOBS);
+        // Version 1 could add sample files. They are not the user's data, so they go.
+        if (db.objectStoreNames.contains('demo_blobs')) {
+          db.deleteObjectStore('demo_blobs');
+          const cursor = req.transaction!.objectStore(STORE_META).openCursor();
+          cursor.onsuccess = () => {
+            if (!cursor.result) return;
+            if (cursor.result.value.isDemo) cursor.result.delete();
+            cursor.result.continue();
+          };
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -64,21 +68,18 @@ export async function saveCatalogEntries(
   entries: Array<{
     meta: ExternalDbFileMeta;
     handle?: FileSystemFileHandle;
-    demoBlob?: Blob;
   }>
 ): Promise<void> {
   const db = await openBigDB();
   if (!db || entries.length === 0) return;
   await new Promise<void>((resolve) => {
     try {
-      const tx = db.transaction([STORE_META, STORE_HANDLES, STORE_DEMO_BLOBS], 'readwrite');
+      const tx = db.transaction([STORE_META, STORE_HANDLES], 'readwrite');
       const metaStore = tx.objectStore(STORE_META);
       const handleStore = tx.objectStore(STORE_HANDLES);
-      const demoStore = tx.objectStore(STORE_DEMO_BLOBS);
-      entries.forEach(({ meta, handle, demoBlob }) => {
+      entries.forEach(({ meta, handle }) => {
         metaStore.put(meta);
         if (handle) handleStore.put(handle, meta.id);
-        if (demoBlob) demoStore.put(demoBlob, meta.id);
       });
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
@@ -93,10 +94,9 @@ export async function removeCatalogEntry(fileId: string): Promise<void> {
   if (!db) return;
   await new Promise<void>((resolve) => {
     try {
-      const tx = db.transaction([STORE_META, STORE_HANDLES, STORE_DEMO_BLOBS], 'readwrite');
+      const tx = db.transaction([STORE_META, STORE_HANDLES], 'readwrite');
       tx.objectStore(STORE_META).delete(fileId);
       tx.objectStore(STORE_HANDLES).delete(fileId);
-      tx.objectStore(STORE_DEMO_BLOBS).delete(fileId);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -110,10 +110,9 @@ export async function clearAllCatalogEntries(): Promise<void> {
   if (!db) return;
   await new Promise<void>((resolve) => {
     try {
-      const tx = db.transaction([STORE_META, STORE_HANDLES, STORE_DEMO_BLOBS], 'readwrite');
+      const tx = db.transaction([STORE_META, STORE_HANDLES], 'readwrite');
       tx.objectStore(STORE_META).clear();
       tx.objectStore(STORE_HANDLES).clear();
-      tx.objectStore(STORE_DEMO_BLOBS).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -131,22 +130,6 @@ export async function resolveFileForSearch(
 
   const db = await openBigDB();
   if (!db) return null;
-
-  if (meta.isDemo) {
-    const blob = await new Promise<Blob | undefined>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_DEMO_BLOBS, 'readonly');
-        const req = tx.objectStore(STORE_DEMO_BLOBS).get(meta.id);
-        req.onsuccess = () => resolve(req.result as Blob | undefined);
-        req.onerror = () => resolve(undefined);
-      } catch {
-        resolve(undefined);
-      }
-    });
-    if (blob) {
-      return new File([blob], meta.name, { type: blob.type || 'application/octet-stream', lastModified: meta.lastModified });
-    }
-  }
 
   if (meta.hasPersistentHandle) {
     const handle = await new Promise<FileSystemFileHandle | undefined>((resolve) => {
@@ -279,158 +262,4 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-const FIRST_NAMES = ['أحمد', 'محمد', 'محمود', 'خالد', 'طارق', 'ياسر', 'كريم', 'هشام', 'عمر', 'مصطفى', 'سامي', 'شريف', 'رامي', 'وليد', 'تامر'];
-const LAST_NAMES = ['المنصوري', 'الشاذلي', 'الدسوقي', 'إبراهيم', 'عبدالله', 'سليمان', 'حسن', 'فؤاد', 'رضوان', 'البدري', 'عطية', 'العطار', 'ماهر', 'صالح', 'حمدي'];
-const CITIES = ['الجيزة — المهندسين', 'القاهرة — مصر الجديدة', 'القاهرة — مدينة نصر', 'القاهرة الجديدة — التجمع', 'الإسكندرية — سموحة', 'طنطا', 'المنصورة'];
-
-/**
- * Generates a real multi-format database pack:
- * - 2 large CSV files (20,000 rows each)
- * - 1 Excel .xlsx workbook (2 sheets)
- * - 1 SQL dump .sql file (INSERT INTO statements)
- * - 1 real binary SQLite .sqlite database (2 tables via sql.js WASM)
- */
-export async function generateDemoBigDatabases(): Promise<
-  Array<{ meta: ExternalDbFileMeta; file: File; blob: Blob }>
-> {
-  const nowIso = new Date().toISOString();
-  const results: Array<{ meta: ExternalDbFileMeta; file: File; blob: Blob }> = [];
-
-  // 1) Two 20,000-row CSV files
-  const csvSpecs = [
-    {
-      id: 'demo-multi-csv-1',
-      name: 'سجل_الاتصالات_2025_جزء1.csv',
-      folder: 'قواعد_تجريبية/الاتصالات/',
-      header: 'الاسم,الرقم القومي,رقم الهاتف,المحافظة,رقم الشريحة,ملاحظة',
-      planted: [
-        'خالد عبدالرحمن المنصوري,27809150102217,01119044521,القاهرة — مصر الجديدة,SIM-88401,تواصل متكرر خلال نوفمبر',
-        'ياسر فؤاد الدسوقي,28211270104119,01119044521,القاهرة — مدينة نصر,SIM-88409,نفس رقم الهاتف الثانوي المرصود',
-      ],
-    },
-    {
-      id: 'demo-multi-csv-2',
-      name: 'كشف_التحويلات_البنكية_2025.csv',
-      folder: 'قواعد_تجريبية/المالية/',
-      header: 'الاسم,الرقم القومي,رقم الهاتف,الجهة,المرجع,ملاحظة',
-      planted: [
-        'شركة المنصوري للتطوير العقاري,CR-88412,0233049812,القرية الذكية,WIRE-9082,تحويلات الربع الرابع 2023 بقيمة 6.4 مليون',
-        'المحاسب ياسر فؤاد الدسوقي,28211270104119,01005543219,مكتب محاسبة,WIRE-9083,دفعة استشارية غير مرفقة بمحضر',
-      ],
-    },
-  ];
-
-  csvSpecs.forEach((spec, sIdx) => {
-    const lines: string[] = [spec.header];
-    const plantPositions = new Set([3500 + sIdx * 700, 14200 + sIdx * 400]);
-    let pIdx = 0;
-
-    for (let r = 1; r <= 20000; r++) {
-      if (plantPositions.has(r) && pIdx < spec.planted.length) {
-        lines.push(spec.planted[pIdx++]);
-        continue;
-      }
-      const fn = FIRST_NAMES[(r + sIdx * 3) % FIRST_NAMES.length];
-      const mn = FIRST_NAMES[(r * 7 + sIdx) % FIRST_NAMES.length];
-      const ln = LAST_NAMES[(r * 5 + sIdx * 2) % LAST_NAMES.length];
-      const nid = `2${80 + (r % 20)}${String(((r % 12) + 1)).padStart(2, '0')}${String(((r % 27) + 1)).padStart(2, '0')}010${String(10000 + ((r * 13 + sIdx * 97) % 89999))}`;
-      const phone = `01${(r % 3)}${String(10000000 + ((r * 7919 + sIdx * 1013) % 89999999))}`;
-      const city = CITIES[(r + sIdx) % CITIES.length];
-      const ref = `REF-${sIdx + 1}-${100000 + r}`;
-      lines.push(`${fn} ${mn} ${ln},${nid},${phone},${city},${ref},سجل أرشيفي اعتيادي`);
-    }
-
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
-    const file = new File([blob], spec.name, { type: 'text/csv', lastModified: Date.now() });
-    results.push({
-      meta: {
-        id: spec.id,
-        name: spec.name,
-        relativePath: `${spec.folder}${spec.name}`,
-        sizeBytes: blob.size,
-        ext: 'csv',
-        lastModified: Date.now(),
-        addedAt: nowIso,
-        hasPersistentHandle: false,
-        isDemo: true,
-      },
-      file,
-      blob,
-    });
-  });
-
-  // 2) Real SQL Dump (.sql) with INSERT INTO statements
-  const sqlLines: string[] = [
-    '-- SQL Dump generated for multi-format federated search demo',
-    'CREATE TABLE travel_logs (id INT, passenger_name VARCHAR(200), national_id VARCHAR(30), phone VARCHAR(30), airport VARCHAR(120), flight_no VARCHAR(30), notes TEXT);',
-    "INSERT INTO travel_logs (id, passenger_name, national_id, phone, airport, flight_no, notes) VALUES (1, 'د. نادين طارق المنصوري', '29704180102884', '01023487651', 'مطار القاهرة الدولي', 'MS-777', 'وصول من لندن قبل تاريخ الفحص الطبي');",
-    "INSERT INTO travel_logs (id, passenger_name, national_id, phone, airport, flight_no, notes) VALUES (2, 'هبة محمود كامل', '28006190101842', '01007812394', 'مطار القاهرة الدولي', 'MS-804', 'رحلة عائلية موثقة');",
-  ];
-  for (let i = 3; i <= 4000; i++) {
-    const fn = FIRST_NAMES[i % FIRST_NAMES.length];
-    const ln = LAST_NAMES[(i * 3) % LAST_NAMES.length];
-    sqlLines.push(
-      `INSERT INTO travel_logs (id, passenger_name, national_id, phone, airport, flight_no, notes) VALUES (${i}, '${fn} ${ln}', '2900101010${String(1000 + (i % 8999))}', '010${String(10000000 + ((i * 5113) % 89999999))}', 'مطار القاهرة الدولي', 'MS-${100 + (i % 899)}', 'حركة سفر اعتيادية');`
-    );
-  }
-  const sqlBlob = new Blob([sqlLines.join('\n')], { type: 'application/sql;charset=utf-8' });
-  const sqlFile = new File([sqlBlob], 'سجل_السفر_والمطارات_2024.sql', {
-    type: 'application/sql',
-    lastModified: Date.now(),
-  });
-  results.push({
-    meta: {
-      id: 'demo-multi-sql-1',
-      name: sqlFile.name,
-      relativePath: `قواعد_تجريبية/SQL/${sqlFile.name}`,
-      sizeBytes: sqlBlob.size,
-      ext: 'sql',
-      lastModified: Date.now(),
-      addedAt: nowIso,
-      hasPersistentHandle: false,
-      isDemo: true,
-    },
-    file: sqlFile,
-    blob: sqlBlob,
-  });
-
-  // 3) Real Excel (.xlsx) workbook with 2 sheets
-  const excel = await createDemoExcelFile();
-  results.push({
-    meta: {
-      id: 'demo-multi-xlsx-1',
-      name: excel.file.name,
-      relativePath: `قواعد_تجريبية/Excel/${excel.file.name}`,
-      sizeBytes: excel.blob.size,
-      ext: 'xlsx',
-      lastModified: Date.now(),
-      addedAt: nowIso,
-      hasPersistentHandle: false,
-      isDemo: true,
-    },
-    file: excel.file,
-    blob: excel.blob,
-  });
-
-  // 4) Real binary SQLite (.sqlite) database with 2 tables
-  const sqlite = await createDemoSqliteFile();
-  results.push({
-    meta: {
-      id: 'demo-multi-sqlite-1',
-      name: sqlite.file.name,
-      relativePath: `قواعد_تجريبية/SQLite/${sqlite.file.name}`,
-      sizeBytes: sqlite.blob.size,
-      ext: 'sqlite',
-      lastModified: Date.now(),
-      addedAt: nowIso,
-      hasPersistentHandle: false,
-      isDemo: true,
-    },
-    file: sqlite.file,
-    blob: sqlite.blob,
-  });
-
-  return results;
 }

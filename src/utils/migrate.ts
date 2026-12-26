@@ -1,5 +1,5 @@
 import { DEFAULT_CUSTOM_PRESET } from '../data/presets';
-import { AppState, ArchivedSnapshot, CaseFile, Entity, WorkspacePreset } from '../types/schema';
+import { AppState, ArchivedSnapshot, CaseFile, Entity, RelationEdge, WorkspacePreset } from '../types/schema';
 
 type Raw = Record<string, unknown>;
 
@@ -31,12 +31,12 @@ function normalizeEntity(raw: Raw): Entity {
     })),
     notes: text(raw.notes),
     attachments: strings(raw.attachments),
-    mergedIds: strings(raw.mergedIds),
+    ...(raw.mergedIds ? { mergedIds: strings(raw.mergedIds) } : {}),
   };
 }
 
 function normalizeCase(raw: Raw): CaseFile {
-  if (!raw.id) throw new Error('ملف قضية بدون معرّف');
+  if (!raw.id) throw new Error('ملف بدون معرّف');
   return {
     ...(raw as unknown as CaseFile),
     title: text(raw.title),
@@ -50,17 +50,25 @@ function normalizeCase(raw: Raw): CaseFile {
   };
 }
 
+export const normalizeEntities = (raw: unknown): Entity[] => list<Raw>(raw).map(normalizeEntity);
+
+export const normalizeRelations = (raw: unknown): RelationEdge[] =>
+  list<RelationEdge>(raw).filter((r) => r.id && r.sourceId && r.targetId);
+
 function normalizePreset(raw: unknown): WorkspacePreset {
   const preset = isObject(raw) ? (raw as unknown as Partial<WorkspacePreset>) : {};
   const orDefault = <K extends keyof WorkspacePreset>(key: K): WorkspacePreset[K] => {
     const value = preset[key];
     return Array.isArray(value) && value.length > 0 ? (value as WorkspacePreset[K]) : DEFAULT_CUSTOM_PRESET[key];
   };
+  const labels = { ...DEFAULT_CUSTOM_PRESET.labels, ...preset.labels };
+  // The name that earlier versions gave when the user had not chosen one.
+  if (labels.cases === 'الملفات والقضايا') labels.cases = DEFAULT_CUSTOM_PRESET.labels.cases;
   return {
     ...DEFAULT_CUSTOM_PRESET,
     ...preset,
     id: 'custom',
-    labels: { ...DEFAULT_CUSTOM_PRESET.labels, ...preset.labels },
+    labels,
     primaryIdentifiers: Array.isArray(preset.primaryIdentifiers)
       ? preset.primaryIdentifiers
       : DEFAULT_CUSTOM_PRESET.primaryIdentifiers,
@@ -78,8 +86,8 @@ export function normalizeState(raw: unknown): AppState {
   return {
     activeMode: 'custom',
     customPreset: normalizePreset(raw.customPreset),
-    entities: list<Raw>(raw.entities).map(normalizeEntity),
-    relations: list<AppState['relations'][number]>(raw.relations).filter((r) => r.id && r.sourceId && r.targetId),
+    entities: normalizeEntities(raw.entities),
+    relations: normalizeRelations(raw.relations),
     cases: list<Raw>(raw.cases).map(normalizeCase),
     archivedSnapshots: list<Raw>(raw.archivedSnapshots).map((snap) => ({
       ...(snap as unknown as ArchivedSnapshot),

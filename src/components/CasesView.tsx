@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { Plus, Archive, Pencil, Clock, FileText, Printer } from 'lucide-react';
-import { CaseFile, Entity, WorkspacePreset, TimelineEvent } from '../types/schema';
+import { CaseFile, WorkspacePreset, TimelineEvent } from '../types/schema';
 import { CASE_STATUS_LABELS, PRIORITY_LABELS, EVENT_TYPE_LABELS } from '../data/presets';
+import { PeopleIndex } from '../utils/peopleIndex';
 import { formatDateAr, generateId } from '../utils/text';
 import { Avatar } from './Avatar';
 
 interface CasesViewProps {
   cases: CaseFile[];
-  entities: Entity[];
+  index: PeopleIndex;
   preset: WorkspacePreset;
   selectedCaseId?: string | null;
   onSelectCaseId: (id: string | null) => void;
@@ -21,7 +22,7 @@ interface CasesViewProps {
 
 export function CasesView({
   cases,
-  entities,
+  index,
   preset,
   selectedCaseId,
   onSelectCaseId,
@@ -214,7 +215,7 @@ export function CasesView({
                     type="text"
                     value={archiveOutcome}
                     onChange={(e) => setArchiveOutcome(e.target.value)}
-                    placeholder="اكتب النتيجة / الحكم النهائي للرجوع إليه لاحقاً"
+                    placeholder="اكتب النتيجة النهائية للرجوع إليه لاحقاً"
                     className="w-full h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm"
                   />
                   <div className="flex justify-end gap-2">
@@ -248,7 +249,7 @@ export function CasesView({
                 </h3>
                 <div className="flex flex-wrap gap-2">
                   {activeCase.entityIds.map((id) => {
-                    const ent = entities.find((e) => e.core.id === id);
+                    const ent = index.get(id);
                     if (!ent) return null;
                     return (
                       <button
@@ -313,7 +314,7 @@ export function CasesView({
                       type="text"
                       value={newEventTitle}
                       onChange={(e) => setNewEventTitle(e.target.value)}
-                      placeholder="عنوان الحدث / الجلسة"
+                      placeholder="عنوان الحدث"
                       className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
                     />
                   </div>

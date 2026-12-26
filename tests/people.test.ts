@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import * as XLSX from 'xlsx';
 import { EMPTY_STATE } from '../src/data/seed';
 import { AppState, Entity, RelationEdge } from '../src/types/schema';
-import { MAX_IMPORT_ROWS, readImportTables } from '../src/utils/bigDbFormats';
+import { readImportTables } from '../src/utils/bigDbFormats';
 import { normalizeState } from '../src/utils/migrate';
 import { findDuplicates, mergeEntities, restoreEntity, shortestPath, trashEntity } from '../src/utils/people';
 import { daysUntil, dueCases, needsBackup } from '../src/utils/reminders';
@@ -68,8 +68,8 @@ test('merging moves everything and loses no value', () => {
   expect(findByReference(merged, '#7')?.core.id).toBe('a');
 });
 
-test('duplicates: a shared name with different IDs is not one', () => {
-  const pairs = findDuplicates([
+test('duplicates: a shared name with different IDs is not one', async () => {
+  const pairs = await findDuplicates([
     person('a', 'أحمد علي', { nationalId: '١٢٣' }),
     person('b', 'احمد  على', { nationalId: '456' }),
     person('c', 'آخر', { nationalId: '123' }),
@@ -81,10 +81,10 @@ test('duplicates: a shared name with different IDs is not one', () => {
   ]);
 });
 
-test('shortest path follows links in both directions', () => {
+test('shortest path follows links in both directions', async () => {
   const links = [edge('a', 'b'), edge('c', 'b'), edge('c', 'd'), edge('a', 'e'), edge('e', 'd'), edge('y', 'z')];
-  expect(shortestPath(links, 'd', 'a')?.map((r) => r.id)).toEqual(['e-d-x', 'a-e-x']);
-  expect(shortestPath(links, 'a', 'z')).toBeNull();
+  expect((await shortestPath(links, 'd', 'a'))?.map((r) => r.id)).toEqual(['e-d-x', 'a-e-x']);
+  expect(await shortestPath(links, 'a', 'z')).toBeNull();
 });
 
 test('dates count calendar days, and backups are asked for weekly', () => {
@@ -115,12 +115,25 @@ test('import reads every sheet, and counts rows over the limit', async () => {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['only header']]), 'فارغ');
   XLSX.utils.book_append_sheet(
     wb,
-    XLSX.utils.aoa_to_sheet([['n'], ...Array.from({ length: MAX_IMPORT_ROWS + 5 }, (_, i) => [i])]),
+    XLSX.utils.aoa_to_sheet([['n'], ...Array.from({ length: 25 }, (_, i) => [i])]),
     'كبير'
   );
-  const tables = await readImportTables(new File([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], 'a.xlsx'));
+  const tables = await readImportTables(new File([XLSX.write(wb, { type: 'array', bookType: 'xlsx' })], 'a.xlsx'), 20);
   expect(tables.map((t) => [t.headers, t.rows.length, t.totalRows])).toEqual([
     [['الاسم', 'x'], 1, 1],
-    [['n'], MAX_IMPORT_ROWS, MAX_IMPORT_ROWS + 5],
+    [['n'], 20, 25],
+  ]);
+
+  const csv = new File(['name,phone\n"Ali, Jr",010\n,\nOmar,011'], 'a.csv');
+  expect(await readImportTables(csv)).toEqual([
+    {
+      name: 'a.csv',
+      headers: ['name', 'phone'],
+      rows: [
+        { name: 'Ali, Jr', phone: '010' },
+        { name: 'Omar', phone: '011' },
+      ],
+      totalRows: 2,
+    },
   ]);
 });

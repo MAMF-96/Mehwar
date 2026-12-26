@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, ChangeEvent } from 'react';
+import { useState, useCallback, useEffect, useRef, useMemo, ChangeEvent } from 'react';
 import {
   FolderOpen,
   FilePlus,
@@ -16,20 +16,17 @@ import {
   CheckSquare,
   Square as UncheckedIcon,
   AlertCircle,
-  Sparkles,
   ExternalLink,
 } from 'lucide-react';
 import {
   BigSearchHit,
   BigSearchQueryMode,
-  Entity,
   ExternalDbFileMeta,
 } from '../types/schema';
 import {
   buildMetasFromFileList,
   clearAllCatalogEntries,
   formatBytes,
-  generateDemoBigDatabases,
   loadCatalogMetas,
   pickFolderWithHandles,
   removeCatalogEntry,
@@ -44,11 +41,13 @@ import {
 import { csvCell } from '../utils/csv';
 import { fieldKind } from '../utils/fields';
 import { canBeLinkKey, previewEntityResolution } from '../utils/parser';
+import { PeopleIndex } from '../utils/peopleIndex';
 import { SearchProgress, startSearch } from '../utils/searchRunner';
 import { highlightQuery, normalizeText } from '../utils/text';
+import { useAsync } from '../utils/useAsync';
 
 interface BigDbSearchViewProps {
-  entities: Entity[];
+  index: PeopleIndex;
   onAttachHitToEntity: (entityId: string, hit: BigSearchHit) => void;
   onCreateEntityFromHit: (hit: BigSearchHit) => void;
   onJumpToEntity: (entityId: string) => void;
@@ -81,7 +80,7 @@ function listNames(names: string[]): string {
 }
 
 export function BigDbSearchView({
-  entities,
+  index,
   onAttachHitToEntity,
   onCreateEntityFromHit,
   onJumpToEntity,
@@ -106,9 +105,8 @@ export function BigDbSearchView({
   const [hits, setHits] = useState<BigSearchHit[]>([]);
   const [expandedHitId, setExpandedHitId] = useState<string | null>(null);
   const [hitsDisplayLimit, setHitsDisplayLimit] = useState(120);
-  const [generatingDemo, setGeneratingDemo] = useState(false);
 
-  // In-memory session File objects (for <input type="file"> / demo instant re-search)
+  // In-memory session File objects (for <input type="file">)
   const sessionFilesRef = useRef<Map<string, File>>(new Map());
   const stopSearchRef = useRef<(() => void) | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -132,14 +130,14 @@ export function BigDbSearchView({
   const visibleHits = useMemo(() => hits.slice(0, hitsDisplayLimit), [hits, hitsDisplayLimit]);
 
   /** Same matching rules as the importer, so a mother's name never points at the mother's file. */
-  const matchedEntities = useMemo(() => {
+  const matchHits = useCallback(async (signal: AbortSignal) => {
     const rows = visibleHits.map((h) => h.fields);
     const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((h) => fieldKind(h) && canBeLinkKey(h));
-    const byId = new Map(entities.map((e) => [e.core.id, e]));
-    return previewEntityResolution(rows, entities, keys).map((p) =>
-      p.matchedEntityId ? byId.get(p.matchedEntityId) : undefined
-    );
-  }, [visibleHits, entities]);
+    const previews = await previewEntityResolution(rows, index.entities, keys, signal);
+    return previews.map((p) => (p.matchedEntityId ? index.get(p.matchedEntityId) : undefined));
+  }, [visibleHits, index]);
+  const { value: matches, done: matched } = useAsync(matchHits);
+  const matchedEntities = (matched && matches) || [];
 
   const totalSizeBytes = useMemo(
     () => catalog.reduce((sum, f) => sum + f.sizeBytes, 0),
@@ -208,19 +206,6 @@ export function BigDbSearchView({
     saveCatalogEntries(built.map(({ meta }) => ({ meta })));
     onNotify(`تمت إضافة ${built.length.toLocaleString('ar-EG')} قاعدة بيانات جاهزة للبحث.`);
     e.target.value = '';
-  };
-
-  const handleLoadDemo = async () => {
-    setGeneratingDemo(true);
-    try {
-      const demos = await generateDemoBigDatabases();
-      demos.forEach(({ meta, file }) => sessionFilesRef.current.set(meta.id, file));
-      await saveCatalogEntries(demos.map(({ meta, blob }) => ({ meta, demoBlob: blob })));
-      mergeIntoCatalog(demos.map((d) => d.meta));
-      onNotify('تم توليد قواعد تجريبية متعددة الصيغ (CSV + Excel + SQL + SQLite) جاهزة للبحث الفوري.');
-    } finally {
-      setGeneratingDemo(false);
-    }
   };
 
   const handleRemoveFile = async (id: string) => {
@@ -360,15 +345,6 @@ export function BigDbSearchView({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={handleLoadDemo}
-            disabled={generatingDemo}
-            className="flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-[#7c5819] bg-[#f6eedd] border border-[#b48a3e]/50 hover:bg-[#efe2c6] rounded-lg transition-colors whitespace-nowrap"
-          >
-            <Sparkles size={14} />
-            {generatingDemo ? 'جارٍ التوليد...' : 'بيانات اختبار (CSV + Excel + SQL + SQLite)'}
-          </button>
-          <button
-            type="button"
             onClick={() => fileInputRef.current?.click()}
             className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#0f1f3d] bg-white border border-slate-300 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
           >
@@ -398,7 +374,7 @@ export function BigDbSearchView({
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !running) handleStartSearch();
               }}
-              placeholder="ابحث بالاسم، الرقم القومي، رقم الهاتف (مثال: 01119044521 أو سعاد حسن)..."
+              placeholder="ابحث بالاسم، الرقم القومي، رقم الهاتف..."
               className="w-full h-11 ps-10 pe-4 rounded-xl border border-slate-300 text-sm focus:border-[#b48a3e]"
             />
           </div>
@@ -632,8 +608,7 @@ export function BigDbSearchView({
                     const checked = selectedIds.has(meta.id);
                     const hasLiveAccess =
                       sessionFilesRef.current.has(meta.id) ||
-                      meta.hasPersistentHandle ||
-                      meta.isDemo;
+                      meta.hasPersistentHandle;
                     return (
                       <div
                         key={meta.id}
@@ -675,9 +650,7 @@ export function BigDbSearchView({
                               hasLiveAccess ? 'text-emerald-800' : 'text-amber-700'
                             }`}
                           >
-                            {meta.isDemo
-                              ? 'تجريبي محفوظ'
-                              : meta.hasPersistentHandle
+                            {meta.hasPersistentHandle
                               ? 'مقبض دائم'
                               : sessionFilesRef.current.has(meta.id)
                               ? 'جاهز بالجلسة'

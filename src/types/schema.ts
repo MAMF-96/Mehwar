@@ -240,7 +240,6 @@ export interface ExternalDbFileMeta {
   lastModified: number;
   addedAt: string;
   hasPersistentHandle: boolean;
-  isDemo?: boolean;
 }
 
 export interface BigSearchHit {

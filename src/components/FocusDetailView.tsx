@@ -1,10 +1,9 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   ArrowRight,
   ArrowLeft,
   Pencil,
   Link2,
-  Calculator,
   Printer,
   X,
   FileText,
@@ -25,18 +24,15 @@ import {
 } from '../types/schema';
 import { STATUS_META, CASE_STATUS_LABELS } from '../data/presets';
 import { detectTextDir, formatDateAr, parseEgyptianNationalId, generateId } from '../utils/text';
-import {
-  canonicalizeValue,
-  discoverLinksForEntity,
-  extractEntityFieldEntries,
-  MAX_SHARED_ENTITIES,
-} from '../utils/autoLinker';
+import { canonicalizeValue, discoverLinksOf } from '../utils/autoLinker';
+import { PeopleIndex } from '../utils/peopleIndex';
+import { useAsync } from '../utils/useAsync';
 import { Avatar } from './Avatar';
 
 interface FocusDetailViewProps {
   entity: Entity;
-  allEntities: Entity[];
-  relations: RelationEdge[];
+  /** Everyone, to follow links from this person */
+  index: PeopleIndex;
   cases: CaseFile[];
   archivedSnapshots: ArchivedSnapshot[];
   preset: WorkspacePreset;
@@ -44,16 +40,17 @@ interface FocusDetailViewProps {
   onClose: () => void;
   onEdit: (entity: Entity) => void;
   onAddConnection: (sourceId: string) => void;
-  onOpenInheritance: (entity: Entity) => void;
   onJumpToEntity: (entityId: string) => void;
   onOpenCase?: (caseId: string) => void;
   onPinAutoLink?: (edge: RelationEdge) => void;
 }
 
+/** Links shown at first: someone can have many thousands */
+const LIST_PAGE = 100;
+
 export function FocusDetailView({
   entity,
-  allEntities,
-  relations,
+  index,
   cases,
   archivedSnapshots,
   preset,
@@ -61,7 +58,6 @@ export function FocusDetailView({
   onClose,
   onEdit,
   onAddConnection,
-  onOpenInheritance,
   onJumpToEntity,
   onOpenCase,
   onPinAutoLink,
@@ -112,40 +108,30 @@ export function FocusDetailView({
   );
 
   // Direct graph connections
-  const directRelations = useMemo(() => {
-    return relations
-      .filter((r) => r.sourceId === entity.core.id || r.targetId === entity.core.id)
-      .map((r) => {
-        const otherId = r.sourceId === entity.core.id ? r.targetId : r.sourceId;
-        const other = allEntities.find((e) => e.core.id === otherId);
-        return other ? { edge: r, other } : null;
-      })
-      .filter((x): x is { edge: RelationEdge; other: Entity } => Boolean(x));
-  }, [relations, entity.core.id, allEntities]);
-
-  // Universal cross-field discovered matches for this entity
-  const discoveredLinks = useMemo(
-    () => discoverLinksForEntity(entity.core.id, allEntities, relations, preset),
-    [entity.core.id, allEntities, relations, preset]
+  const directRelations = useMemo(
+    () =>
+      index.relationsOf(entity.core.id).flatMap((edge) => {
+        const other = index.get(edge.sourceId === entity.core.id ? edge.targetId : edge.sourceId);
+        return other ? [{ edge, other }] : [];
+      }),
+    [index, entity.core.id]
   );
 
-  // OTHER entities sharing a value across ALL fields (identifiers, modeFields, dynamicRecords)
-  const entitiesByValue = useMemo(() => {
-    const index = new Map<string, Set<Entity>>();
-    allEntities.forEach((other) => {
-      if (other.core.id === entity.core.id) return;
-      extractEntityFieldEntries(other).forEach(({ normalizedValue }) => {
-        const sharing = index.get(normalizedValue);
-        if (sharing) sharing.add(other);
-        else index.set(normalizedValue, new Set([other]));
-      });
-    });
-    return index;
-  }, [allEntities, entity.core.id]);
+  // Universal cross-field discovered matches for this entity
+  const { value: discovered, done: discoveredReady } = useAsync(
+    useCallback((signal: AbortSignal) => discoverLinksOf(entity, index, preset, signal), [entity, index, preset])
+  );
+  const discoveredLinks = (discoveredReady && discovered) || [];
 
+  const [listLimit, setListLimit] = useState(LIST_PAGE);
+  useEffect(() => setListLimit(LIST_PAGE), [entity.core.id]);
+
+  /** OTHER entities sharing a value across ALL fields (identifiers, modeFields, dynamicRecords) */
   const findSharedEntities = (value: string): Entity[] => {
-    const sharing = entitiesByValue.get(canonicalizeValue(value));
-    return sharing && sharing.size <= MAX_SHARED_ENTITIES ? [...sharing] : [];
+    const normalized = canonicalizeValue(value);
+    return discoveredLinks
+      .filter((l) => l.normalizedValue === normalized)
+      .flatMap((l) => index.get(l.otherEntityId) ?? []);
   };
 
   const primaryIdSet = useMemo(
@@ -154,8 +140,8 @@ export function FocusDetailView({
   );
   const directManager = useMemo(() => {
     if (!entity.managerId) return null;
-    return allEntities.find((e) => e.core.id === entity.managerId) || null;
-  }, [entity.managerId, allEntities]);
+    return index.get(entity.managerId) ?? null;
+  }, [entity.managerId, index]);
 
   const t = isLtr
     ? {
@@ -163,7 +149,6 @@ export function FocusDetailView({
         close: 'Close',
         edit: 'Edit Profile',
         addConn: 'Add Connection',
-        inheritance: 'Inheritance Calc',
         print: 'Print / PDF Report',
         contactTitle: 'Contact & Identifiers',
         modeTitle: 'Workspace Details',
@@ -189,7 +174,6 @@ export function FocusDetailView({
         close: 'إغلاق العرض',
         edit: 'تعديل البيانات',
         addConn: 'إضافة صلة قرابة / رابط',
-        inheritance: 'حساب المواريث',
         print: 'طباعة تقرير كامل',
         contactTitle: 'بيانات الاتصال والمعرّفات الأساسية',
         modeTitle: `تفاصيل ${preset.name}`,
@@ -292,16 +276,6 @@ export function FocusDetailView({
                   <Link2 size={13} />
                   {t.addConn}
                 </button>
-                {entity.core.type === 'person' && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenInheritance(entity)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
-                  >
-                    <Calculator size={13} />
-                    {t.inheritance}
-                  </button>
-                )}
               </>
             )}
             <button
@@ -557,7 +531,7 @@ export function FocusDetailView({
                   {t.relationsTitle} ({directRelations.length})
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {directRelations.map(({ edge, other }) => (
+                  {directRelations.slice(0, listLimit).map(({ edge, other }) => (
                     <button
                       key={edge.id}
                       type="button"
@@ -580,6 +554,15 @@ export function FocusDetailView({
                     </button>
                   ))}
                 </div>
+                {directRelations.length > listLimit && (
+                  <button
+                    type="button"
+                    onClick={() => setListLimit((n) => n + LIST_PAGE)}
+                    className="mt-3 text-xs font-semibold text-[#9a732f] hover:underline no-print"
+                  >
+                    {isLtr ? 'Show more' : 'عرض المزيد'}
+                  </button>
+                )}
               </section>
             )}
 
@@ -593,8 +576,8 @@ export function FocusDetailView({
                     : `روابط مكتشفة تلقائياً من جميع حقول القاعدة (${discoveredLinks.length})`}
                 </h2>
                 <div className="space-y-2.5">
-                  {discoveredLinks.map((dl) => {
-                    const other = allEntities.find((e) => e.core.id === dl.otherEntityId);
+                  {discoveredLinks.slice(0, listLimit).map((dl) => {
+                    const other = index.get(dl.otherEntityId);
                     return (
                       <div
                         key={dl.id}
@@ -653,6 +636,15 @@ export function FocusDetailView({
                     );
                   })}
                 </div>
+                {discoveredLinks.length > listLimit && (
+                  <button
+                    type="button"
+                    onClick={() => setListLimit((n) => n + LIST_PAGE)}
+                    className="mt-3 text-xs font-semibold text-[#9a732f] hover:underline no-print"
+                  >
+                    {isLtr ? 'Show more' : 'عرض المزيد'}
+                  </button>
+                )}
               </section>
             )}
 

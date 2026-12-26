@@ -14,7 +14,9 @@ import {
 import { STATUS_META } from '../data/presets';
 import { generateId } from '../utils/text';
 import { readPhoto } from '../utils/photo';
+import { PeopleIndex } from '../utils/peopleIndex';
 import { Dialog } from './Dialog';
+import { EntityPicker } from './EntityPicker';
 
 /* ---------- Entity Form Modal ---------- */
 interface EntityModalProps {
@@ -160,7 +162,7 @@ export function EntityModal({ entity, preset, onSave, onClose }: EntityModalProp
                 type="text"
                 value={roleLabel}
                 onChange={(e) => setRoleLabel(e.target.value)}
-                placeholder="مثال: موكل رئيسي / شاهد / شريك"
+                placeholder="مثال: شريك / عضو / مسؤول"
                 className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm focus:border-[#b48a3e]"
               />
             </label>
@@ -309,7 +311,7 @@ export function EntityModal({ entity, preset, onSave, onClose }: EntityModalProp
                 dir="ltr"
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
-                placeholder="MNS-009"
+                placeholder="REF-009"
                 className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm font-mono"
               />
             </label>
@@ -386,7 +388,7 @@ export function EntityModal({ entity, preset, onSave, onClose }: EntityModalProp
                 dir="ltr"
                 value={attachmentsText}
                 onChange={(e) => setAttachmentsText(e.target.value)}
-                placeholder="C:\Cases\Document.pdf"
+                placeholder="C:\Files\Document.pdf"
                 className="w-full p-2.5 rounded-lg border border-slate-300 text-xs font-mono"
               />
             </label>
@@ -434,7 +436,7 @@ export function EntityModal({ entity, preset, onSave, onClose }: EntityModalProp
 
 /* ---------- Add Relation Edge Modal ---------- */
 interface RelationModalProps {
-  entities: Entity[];
+  index: PeopleIndex;
   cases: CaseFile[];
   preset: WorkspacePreset;
   initialSourceId?: string;
@@ -443,17 +445,15 @@ interface RelationModalProps {
 }
 
 export function RelationModal({
-  entities,
+  index,
   cases,
   preset,
   initialSourceId,
   onSave,
   onClose,
 }: RelationModalProps) {
-  const [sourceId, setSourceId] = useState(initialSourceId || entities[0]?.core.id || '');
-  const [targetId, setTargetId] = useState(
-    entities.find((e) => e.core.id !== (initialSourceId || entities[0]?.core.id))?.core.id || ''
-  );
+  const [sourceId, setSourceId] = useState(initialSourceId || '');
+  const [targetId, setTargetId] = useState('');
   const [label, setLabel] = useState(preset.relationSuggestions[0] || 'مرتبط بـ');
   const [strength, setStrength] = useState<RelationStrength>('confirmed');
   const [caseId, setCaseId] = useState<string>('');
@@ -491,43 +491,11 @@ export function RelationModal({
         </div>
 
         <div className="p-6 space-y-4">
-          <label className="block">
-            <span className="text-xs font-semibold text-slate-700 block mb-1">من الكيان</span>
-            <select
-              value={sourceId}
-              onChange={(e) => {
-                const next = e.target.value;
-                setSourceId(next);
-                if (next === targetId) {
-                  setTargetId(entities.find((ent) => ent.core.id !== next)?.core.id || '');
-                }
-              }}
-              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white"
-            >
-              {entities.map((ent) => (
-                <option key={ent.core.id} value={ent.core.id}>
-                  {ent.core.name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="block">
-            <span className="text-xs font-semibold text-slate-700 block mb-1">إلى الكيان</span>
-            <select
-              value={targetId}
-              onChange={(e) => setTargetId(e.target.value)}
-              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white"
-            >
-              {entities
-                .filter((ent) => ent.core.id !== sourceId)
-                .map((ent) => (
-                  <option key={ent.core.id} value={ent.core.id}>
-                    {ent.core.name}
-                  </option>
-                ))}
-            </select>
-          </label>
+          <EntityPicker label="من الكيان" index={index} value={sourceId} onChange={setSourceId} />
+          <EntityPicker label="إلى الكيان" index={index} value={targetId} onChange={setTargetId} />
+          {sourceId && sourceId === targetId && (
+            <p role="alert" className="text-xs font-semibold text-rose-700">اختر كيانين مختلفين.</p>
+          )}
 
           <div>
             <span className="text-xs font-semibold text-slate-700 block mb-1">نوع العلاقة</span>
@@ -565,7 +533,7 @@ export function RelationModal({
                 className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white"
               >
                 <option value="confirmed">مؤكدة (خط متصل)</option>
-                <option value="suspected">محتملة / مشبوهة (خط متقطع)</option>
+                <option value="suspected">محتملة / غير مؤكدة (خط متقطع)</option>
               </select>
             </label>
             <label className="block">
@@ -620,13 +588,13 @@ export function RelationModal({
 /* ---------- Case Form Modal ---------- */
 interface CaseModalProps {
   caseFile?: CaseFile | null;
-  entities: Entity[];
+  index: PeopleIndex;
   preset: WorkspacePreset;
   onSave: (caseFile: CaseFile) => void;
   onClose: () => void;
 }
 
-export function CaseModal({ caseFile, entities, preset, onSave, onClose }: CaseModalProps) {
+export function CaseModal({ caseFile, index, preset, onSave, onClose }: CaseModalProps) {
   const [referenceNumber, setReferenceNumber] = useState(caseFile?.referenceNumber || '');
   const [title, setTitle] = useState(caseFile?.title || '');
   const [category, setCategory] = useState(caseFile?.category || preset.defaultCategories[0]);
@@ -638,10 +606,6 @@ export function CaseModal({ caseFile, entities, preset, onSave, onClose }: CaseM
   const [summary, setSummary] = useState(caseFile?.summary || '');
   const [outcome, setOutcome] = useState(caseFile?.outcome || '');
   const [entityIds, setEntityIds] = useState<string[]>(caseFile?.entityIds || []);
-
-  const toggleEntity = (id: string) => {
-    setEntityIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -702,7 +666,7 @@ export function CaseModal({ caseFile, entities, preset, onSave, onClose }: CaseM
                 required
                 value={referenceNumber}
                 onChange={(e) => setReferenceNumber(e.target.value)}
-                placeholder="2026/1045 م.ك"
+                placeholder="2026/1045"
                 className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm tabular-nums"
               />
             </label>
@@ -761,7 +725,7 @@ export function CaseModal({ caseFile, entities, preset, onSave, onClose }: CaseM
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block">
-              <span className="text-xs font-semibold text-slate-700 block mb-1">الجهة / المحكمة</span>
+              <span className="text-xs font-semibold text-slate-700 block mb-1">الجهة</span>
               <input
                 type="text"
                 value={courtOrAgency}
@@ -807,7 +771,7 @@ export function CaseModal({ caseFile, entities, preset, onSave, onClose }: CaseM
                 type="text"
                 value={outcome}
                 onChange={(e) => setOutcome(e.target.value)}
-                placeholder="مثال: صدر الحكم لصالح الموكل / تم التصالح"
+                placeholder="مثال: اكتمل العمل وسُلّمت النتائج"
                 className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm"
               />
             </label>
@@ -817,18 +781,32 @@ export function CaseModal({ caseFile, entities, preset, onSave, onClose }: CaseM
             <span className="text-xs font-semibold text-slate-700 block mb-2">
               الأطراف والكيانات المرتبطة ({entityIds.length})
             </span>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto p-2 border border-slate-200 rounded-lg bg-slate-50/50">
-              {entities.map((ent) => (
-                <label key={ent.core.id} className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer py-1">
-                  <input
-                    type="checkbox"
-                    checked={entityIds.includes(ent.core.id)}
-                    onChange={() => toggleEntity(ent.core.id)}
-                  />
-                  <span className="truncate">{ent.core.name}</span>
-                </label>
-              ))}
-            </div>
+            <EntityPicker
+              label="إضافة طرف"
+              hideLabel
+              index={index}
+              onChange={(id) => setEntityIds((prev) => (prev.includes(id) ? prev : [...prev, id]))}
+            />
+            <ul className="flex flex-wrap gap-2 mt-2">
+              {entityIds.map((id) => {
+                const name = index.get(id)?.core.name;
+                return (
+                  name && (
+                    <li key={id} className="flex items-center gap-1 ps-2.5 pe-1 py-1 text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-lg">
+                      {name}
+                      <button
+                        type="button"
+                        onClick={() => setEntityIds((prev) => prev.filter((x) => x !== id))}
+                        aria-label={`إزالة ${name}`}
+                        className="p-1 text-slate-500 hover:text-rose-700"
+                      >
+                        <X size={12} />
+                      </button>
+                    </li>
+                  )
+                );
+              })}
+            </ul>
           </div>
         </div>
 

@@ -14,25 +14,44 @@ import {
   GitBranch,
   Share2,
   Sparkles,
+  Crosshair,
+  Undo2,
 } from 'lucide-react';
 import { Entity, RelationEdge, WorkspacePreset } from '../types/schema';
 import { STATUS_META } from '../data/presets';
 import { normalizeText } from '../utils/text';
-import { discoverAllLinks, materializeAutoLinks } from '../utils/autoLinker';
+import { discoverNewLinks } from '../utils/autoLinker';
+import { Kin, KIN_GROUPS, kinOfLabel, parentAndChild, toggleKin } from '../utils/kinship';
+import { mapScope, MAX_MAP_PEOPLE } from '../utils/mapScope';
+import { PeopleIndex } from '../utils/peopleIndex';
+import { useAsync } from '../utils/useAsync';
 import { Avatar } from './Avatar';
+import { EntityPicker } from './EntityPicker';
+
+/** Which part of the network is on the map. Kept by the workspace while other pages are open. */
+export interface MapView {
+  /** The centres chosen so far. The last one is shown. */
+  trail: string[];
+  /** Relatives to show, or null for every kind of link */
+  kin: Kin[] | null;
+}
 
 interface RelationshipMapProps {
-  entities: Entity[];
-  relations: RelationEdge[];
+  index: PeopleIndex;
   preset: WorkspacePreset;
+  view: MapView;
+  onChangeView: (view: MapView) => void;
   onSelectEntity: (entityId: string) => void;
   onUpdateNodePos: (entityId: string, layout: 'tree' | 'graph', pos: { x: number; y: number }) => void;
   onResetNodePos: (layout: 'tree' | 'graph') => void;
   onOpenAddEntity: () => void;
   onOpenAddRelation: (sourceId?: string) => void;
   onOpenPath: () => void;
-  onAutoLinkAll?: (newEdges: RelationEdge[]) => void;
+  onAutoLinkAll: (newEdges: RelationEdge[], more: boolean) => void;
 }
+
+/** With more people than this, new links are searched for on request, not after every change. */
+export const AUTO_DISCOVER_MAX = 20_000;
 
 const NODE_WIDTH = 174;
 const AVATAR_CENTER_Y = 48;
@@ -55,16 +74,12 @@ function classifyEdge(edge: RelationEdge, entityMap: Map<string, Entity>): EdgeK
   ) {
     return 'company';
   }
-  if (lbl.includes('زوج') || lbl.includes('زوجه')) return 'spouse';
+  const kin = kinOfLabel(edge.label);
+  if (kin === 'spouses') return 'spouse';
   if (
-    lbl.includes('ابن') ||
-    lbl.includes('ابنه') ||
-    lbl.includes('بنت') ||
-    lbl === 'اب' ||
-    lbl === 'ام' ||
-    lbl.includes('والد') ||
-    lbl.includes('حفيد') ||
-    lbl.includes('حفيده') ||
+    kin === 'parents' ||
+    kin === 'children' ||
+    kin === 'grandchildren' ||
     lbl.includes('مدير مباشر') ||
     lbl.includes('يراس') ||
     lbl.includes('رئيس') ||
@@ -185,6 +200,8 @@ interface TreeUnit {
   spouseId?: string;
   depth: number;
   children: TreeUnit[];
+  /** Children who already stand next to their partner in another branch: only a line leads to them */
+  marriedChildren: string[];
   subtreeWidth: number;
   bloodX: number;
   spouseX?: number;
@@ -199,6 +216,7 @@ interface UnifiedTreeResult {
     stemX: number;
     stemStartY: number;
     childNodes: Array<{ id: string; x: number; topY: number; relationLabel: string }>;
+    marriedChildren: Array<{ id: string; x: number; topY: number; relationLabel: string }>;
   }>;
   networkEdges: RelationEdge[];
   familyIds: Set<string>;
@@ -237,10 +255,13 @@ function buildUnifiedFamilyMap(
         spouseOf.set(r.targetId, { id: r.sourceId, edgeId: r.id, label: r.label });
       }
     } else if (kind === 'parent_child') {
-      const sGen = s.generation ?? 1;
-      const tGen = t.generation ?? 1;
-      const pId = sGen <= tGen ? r.sourceId : r.targetId;
-      const cId = sGen <= tGen ? r.targetId : r.sourceId;
+      const sourceIsFirst = (s.generation ?? 1) <= (t.generation ?? 1);
+      const { parent, child } = parentAndChild(r, s, t) ?? {
+        parent: sourceIsFirst ? s : t,
+        child: sourceIsFirst ? t : s,
+      };
+      const pId = parent.core.id;
+      const cId = child.core.id;
       if (pId === cId) return;
 
       if (!parentOf.has(cId)) parentOf.set(cId, []);
@@ -290,12 +311,17 @@ function buildUnifiedFamilyMap(
   });
 
   const usedInTree = new Set<string>();
+  const depthOf = new Map<string, number>();
 
   const buildUnit = (bloodId: string, depth: number): TreeUnit => {
     usedInTree.add(bloodId);
+    depthOf.set(bloodId, depth);
     const spInfo = spouseOf.get(bloodId);
     const spouseId = spInfo && !usedInTree.has(spInfo.id) ? spInfo.id : undefined;
-    if (spouseId) usedInTree.add(spouseId);
+    if (spouseId) {
+      usedInTree.add(spouseId);
+      depthOf.set(spouseId, depth);
+    }
 
     const childMap = new Map<string, string>();
     (childrenOf.get(bloodId) || []).forEach((c) => childMap.set(c.id, c.label));
@@ -306,10 +332,10 @@ function buildUnifiedFamilyMap(
     }
 
     const childUnits: TreeUnit[] = [];
+    const marriedChildren: string[] = [];
     childMap.forEach((_lbl, cid) => {
-      if (!usedInTree.has(cid)) {
-        childUnits.push(buildUnit(cid, depth + 1));
-      }
+      if (!usedInTree.has(cid)) childUnits.push(buildUnit(cid, depth + 1));
+      else marriedChildren.push(cid);
     });
 
     const pairW = spouseId ? NODE_WIDTH * 2 + COUPLE_GAP : NODE_WIDTH;
@@ -324,13 +350,21 @@ function buildUnifiedFamilyMap(
       spouseId,
       depth,
       children: childUnits,
+      marriedChildren,
       subtreeWidth: Math.max(pairW, childrenW),
       bloodX: 0,
       y: 100 + depth * LEVEL_HEIGHT,
     };
   };
 
-  const roots = rootIds.map((rid) => buildUnit(rid, 0));
+  const roots = rootIds.map((rid) => {
+    // Parents of someone who already stands next to a partner go one level above that person.
+    const partnerId = spouseOf.get(rid)?.id;
+    const depths = [rid, ...(partnerId ? [partnerId] : [])]
+      .flatMap((id) => childrenOf.get(id) ?? [])
+      .flatMap((c) => depthOf.get(c.id) ?? []);
+    return buildUnit(rid, depths.length > 0 ? Math.max(0, Math.min(...depths) - 1) : 0);
+  });
 
   const positions = new Map<string, { x: number; y: number }>();
   const spouseEdges: UnifiedTreeResult['spouseEdges'] = [];
@@ -360,7 +394,7 @@ function buildUnifiedFamilyMap(
       positions.set(unit.bloodId, { x: unit.bloodX, y: unit.y });
     }
 
-    if (unit.children.length > 0) {
+    if (unit.children.length > 0 || unit.marriedChildren.length > 0) {
       hasTreeChildren.add(unit.bloodId);
       if (unit.spouseId) hasTreeChildren.add(unit.spouseId);
 
@@ -377,21 +411,15 @@ function buildUnifiedFamilyMap(
       const stemX = unit.spouseId ? (unit.bloodX + (unit.spouseX ?? unit.bloodX)) / 2 : unit.bloodX;
       const stemStartY = unit.spouseId ? unit.y + AVATAR_CENTER_Y + 6 : unit.y + CARD_BOTTOM_Y;
 
+      const labelOf = (childId: string) =>
+        [unit.bloodId, unit.spouseId ?? ''].flatMap((id) => childrenOf.get(id) ?? []).find((c) => c.id === childId)
+          ?.label ?? 'ابن / ابنة';
       familyStems.push({
         parentIds: unit.spouseId ? [unit.bloodId, unit.spouseId] : [unit.bloodId],
         stemX,
         stemStartY,
-        childNodes: unit.children.map((ch) => ({
-          id: ch.bloodId,
-          x: ch.bloodX,
-          topY: ch.y,
-          relationLabel:
-            childrenOf.get(unit.bloodId)?.find((c) => c.id === ch.bloodId)?.label ||
-            (unit.spouseId
-              ? childrenOf.get(unit.spouseId)?.find((c) => c.id === ch.bloodId)?.label
-              : undefined) ||
-            'ابن / ابنة',
-        })),
+        childNodes: unit.children.map((ch) => ({ id: ch.bloodId, x: ch.bloodX, topY: ch.y, relationLabel: labelOf(ch.bloodId) })),
+        marriedChildren: unit.marriedChildren.map((id) => ({ id, x: 0, topY: 0, relationLabel: labelOf(id) })),
       });
     }
   };
@@ -505,7 +533,8 @@ function buildUnifiedFamilyMap(
 
 function buildFreeNetworkPositions(
   entities: Entity[],
-  relations: RelationEdge[]
+  relations: RelationEdge[],
+  centerId: string | undefined
 ): Map<string, { x: number; y: number }> {
   const map = new Map<string, { x: number; y: number }>();
   if (entities.length === 0) return map;
@@ -518,7 +547,10 @@ function buildFreeNetworkPositions(
     degree.set(r.targetId, (degree.get(r.targetId) || 0) + 1);
   });
 
-  const sorted = [...entities].sort((a, b) => (degree.get(b.core.id) || 0) - (degree.get(a.core.id) || 0));
+  // With a centre, people already come in order of distance from it.
+  const sorted = centerId
+    ? entities
+    : [...entities].sort((a, b) => (degree.get(b.core.id) || 0) - (degree.get(a.core.id) || 0));
   const cx = 620;
   const cy = 400;
 
@@ -537,30 +569,26 @@ function buildFreeNetworkPositions(
       });
     });
   } else {
-    const inner = rest.slice(0, 6);
-    const outer = rest.slice(6);
-    inner.forEach((ent, idx) => {
-      const angle = (idx / inner.length) * Math.PI * 2 - Math.PI / 2;
-      map.set(ent.core.id, {
-        x: Math.round(cx + Math.cos(angle) * 290),
-        y: Math.round(cy + Math.sin(angle) * 240),
+    // Rings, each with as many cards as fit side by side.
+    for (let ring = 0, start = 0; start < rest.length; ring++) {
+      const rx = 310 + ring * 250;
+      const ry = 260 + ring * 230;
+      const placed = rest.slice(start, start + Math.floor((Math.PI * (rx + ry)) / 290));
+      placed.forEach((ent, idx) => {
+        const angle = (idx / placed.length) * Math.PI * 2 - Math.PI / 2;
+        map.set(ent.core.id, { x: Math.round(cx + Math.cos(angle) * rx), y: Math.round(cy + Math.sin(angle) * ry) });
       });
-    });
-    outer.forEach((ent, idx) => {
-      const angle = (idx / outer.length) * Math.PI * 2 - Math.PI / 4;
-      map.set(ent.core.id, {
-        x: Math.round(cx + Math.cos(angle) * 510),
-        y: Math.round(cy + Math.sin(angle) * 390),
-      });
-    });
+      start += placed.length;
+    }
   }
   return map;
 }
 
 export function RelationshipMap({
-  entities,
-  relations,
+  index,
   preset,
+  view,
+  onChangeView,
   onSelectEntity,
   onUpdateNodePos,
   onResetNodePos,
@@ -590,14 +618,41 @@ export function RelationshipMap({
   const [panStart, setPanStart] = useState<{ x: number; y: number; originX: number; originY: number } | null>(null);
 
   const viewportRef = useRef<HTMLDivElement>(null);
+
+  // The last chosen centre that still exists, or else someone from the newest link.
+  const chosenCenter = view.trail.findLast((id) => index.get(id));
+  const centerId = chosenCenter ?? index.relations.at(-1)?.sourceId ?? index.entities.at(-1)?.core.id;
+  const scope = useMemo(() => mapScope(index, centerId, view.kin), [index, centerId, view.kin]);
+  const { entities, relations } = scope;
+  /** True when the map shows the surroundings of one person, not everyone */
+  const centered = view.kin !== null || index.entities.length > MAX_MAP_PEOPLE;
+  const setCenter = (id: string) => onChangeView({ ...view, trail: [...view.trail.filter((x) => x !== id), id] });
+
+  // Around a centre the same person stands elsewhere each time, so a moved card stays only until the view changes.
+  const [moved, setMoved] = useState<{ scope: string; pos: Map<string, { x: number; y: number }> }>();
+  const scopeKey = `${centerId}|${view.kin}|${layoutMode}`;
+  const movedPos = moved?.scope === scopeKey ? moved.pos : undefined;
+
   const entityMap = useMemo(() => new Map(entities.map((e) => [e.core.id, e])), [entities]);
 
   const unified = useMemo(() => buildUnifiedFamilyMap(entities, relations), [entities, relations]);
-  const graphPositions = useMemo(() => buildFreeNetworkPositions(entities, relations), [entities, relations]);
-  const autoLinkEdges = useMemo(
-    () => materializeAutoLinks(discoverAllLinks(entities, relations, preset), relations, 'new_pairs'),
-    [entities, relations, preset]
+  const graphPositions = useMemo(() => buildFreeNetworkPositions(entities, relations, centered ? centerId : undefined), [entities, relations, centered, centerId]);
+  const discoverAlways = index.entities.length <= AUTO_DISCOVER_MAX;
+  // Holds the data it was asked for: a change in the meantime cancels the request.
+  const [requested, setRequested] = useState<PeopleIndex>();
+  const searching = requested === index;
+  const { value: newLinks, done: linksReady } = useAsync(
+    useCallback(
+      async (signal: AbortSignal) => (discoverAlways || searching ? discoverNewLinks(index, preset, signal) : null),
+      [discoverAlways, searching, index, preset]
+    )
   );
+  useEffect(() => {
+    if (!searching || !linksReady || !newLinks) return;
+    setRequested(undefined);
+    onAutoLinkAll(newLinks.edges, newLinks.more);
+  }, [searching, linksReady, newLinks, onAutoLinkAll]);
+  const newLinkCount = discoverAlways && linksReady ? newLinks?.edges.length : undefined;
 
   const showFamily = layer === 'all' || layer === 'family';
   const showNetwork = layer === 'all' || layer === 'network';
@@ -614,15 +669,15 @@ export function RelationshipMap({
     const base = layoutMode === 'graph' ? graphPositions : unified.positions;
     visibleEntities.forEach((e, idx) => {
       const dragged = dragState?.id === e.core.id ? dragState.pos : undefined;
-      map.set(e.core.id, dragged || e.pinnedPos?.[layoutMode] || base.get(e.core.id) || { x: 200 + idx * 200, y: 120 });
+      map.set(e.core.id, dragged || (centered ? movedPos?.get(e.core.id) : e.pinnedPos?.[layoutMode]) || base.get(e.core.id) || { x: 200 + idx * 200, y: 120 });
     });
     return map;
-  }, [visibleEntities, dragState, layoutMode, graphPositions, unified.positions]);
+  }, [visibleEntities, dragState, layoutMode, graphPositions, unified.positions, centered, movedPos]);
 
   const slides = useMemo(() => {
-    const key = visibleEntities.filter((e) => e.isKeySlide);
-    return key.length > 0 ? key : visibleEntities.slice(0, 6);
-  }, [visibleEntities]);
+    const key = index.entities.filter((e) => e.isKeySlide);
+    return key.length > 0 ? key : index.entities.slice(0, 6);
+  }, [index]);
 
   const fitToScreen = useCallback(() => {
     const el = viewportRef.current;
@@ -642,15 +697,18 @@ export function RelationshipMap({
     const contentH = Math.max(maxY - minY, 340);
     const scaleX = (rect.width - 52) / contentW;
     const scaleY = (rect.height - 72) / contentH;
-    const nextZoom = Math.min(1.02, Math.max(0.36, Math.min(scaleX, scaleY)));
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
+    const wanted = Math.min(scaleX, scaleY);
+    const nextZoom = Math.min(1.02, Math.max(0.36, wanted));
+    // Too large to fit: show the person in the centre, not the empty middle.
+    const center = wanted < 0.36 && centered && centerId ? nodePositions.get(centerId) : undefined;
+    const centerX = center?.x ?? (minX + maxX) / 2;
+    const centerY = center?.y ?? (minY + maxY) / 2;
     setZoom(nextZoom);
     setPan({
       x: rect.width / 2 - centerX * nextZoom,
       y: rect.height / 2 - centerY * nextZoom,
     });
-  }, [visibleEntities.length, nodePositions]);
+  }, [visibleEntities.length, nodePositions, centered, centerId]);
 
   const fitRef = useRef(fitToScreen);
   useEffect(() => {
@@ -660,11 +718,12 @@ export function RelationshipMap({
   useEffect(() => {
     const t = setTimeout(() => fitRef.current(), 50);
     return () => clearTimeout(t);
-  }, [layer, layoutMode, visibleEntities.length]);
+  }, [layer, layoutMode, visibleEntities.length, centerId, view.kin]);
 
-  const hasPinned = visibleEntities.some((e) => e.pinnedPos?.[layoutMode]);
+  const hasPinned = centered ? movedPos !== undefined : visibleEntities.some((e) => e.pinnedPos?.[layoutMode]);
   const resetLayout = () => {
-    onResetNodePos(layoutMode);
+    if (centered) setMoved(undefined);
+    else onResetNodePos(layoutMode);
     setTimeout(() => fitRef.current(), 60);
   };
 
@@ -685,10 +744,12 @@ export function RelationshipMap({
   );
 
   useEffect(() => {
-    if (presenting && slides[slideIndex]) {
-      flyToEntity(slides[slideIndex]);
-    }
-  }, [presenting, slideIndex, slides, flyToEntity]);
+    const slide = presenting ? slides[slideIndex] : undefined;
+    if (!slide) return;
+    if (nodePositions.has(slide.core.id)) flyToEntity(slide);
+    // Not among the people on the map now: bring that person's surroundings.
+    else onChangeView({ trail: [...view.trail, slide.core.id], kin: null });
+  }, [presenting, slideIndex, slides, flyToEntity, nodePositions, onChangeView, view.trail]);
 
   useEffect(() => {
     if (!presenting) return;
@@ -768,7 +829,10 @@ export function RelationshipMap({
   };
 
   const handlePointerUp = () => {
-    if (dragState && movedRef.current) onUpdateNodePos(dragState.id, layoutMode, dragState.pos);
+    if (dragState && movedRef.current) {
+      if (centered) setMoved({ scope: scopeKey, pos: new Map(movedPos).set(dragState.id, dragState.pos) });
+      else onUpdateNodePos(dragState.id, layoutMode, dragState.pos);
+    }
     setIsPanning(false);
     setPanStart(null);
     setDragState(null);
@@ -989,7 +1053,7 @@ export function RelationshipMap({
                 [
                   ['all', 'الكل (شجرة + علاقات)'],
                   ['family', 'العائلة والنسب فقط'],
-                  ['network', 'الروابط والنزاعات فقط'],
+                  ['network', 'الروابط الأخرى فقط'],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -1018,22 +1082,23 @@ export function RelationshipMap({
               إعادة الترتيب
             </button>
           )}
-          {onAutoLinkAll && (
-            <button
-              type="button"
-              disabled={autoLinkEdges.length === 0}
-              onClick={() => onAutoLinkAll(autoLinkEdges)}
-              title="اكتشاف وربط جميع التطابقات المشتركة عبر كل الحقول وقواعد البيانات المستوردة"
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                autoLinkEdges.length > 0
-                  ? 'bg-[#f6eedd] text-[#7c5819] border border-[#b48a3e]/50 hover:bg-[#efe2c6]'
-                  : 'bg-slate-100 text-slate-400 cursor-default'
-              }`}
-            >
-              <Sparkles size={14} />
-              {autoLinkEdges.length > 0 ? `ربط تلقائي شامل (${autoLinkEdges.length})` : 'كل الروابط مكتشفة'}
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={searching || newLinkCount === 0 || (discoverAlways && !linksReady)}
+            onClick={() => {
+              if (discoverAlways && newLinks) onAutoLinkAll(newLinks.edges, newLinks.more);
+              else setRequested(index);
+            }}
+            title="اكتشاف وربط جميع التطابقات المشتركة عبر كل الحقول وقواعد البيانات المستوردة"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 bg-[#f6eedd] text-[#7c5819] border border-[#b48a3e]/50 hover:bg-[#efe2c6] disabled:bg-slate-100 disabled:text-slate-500 disabled:border-transparent disabled:cursor-default"
+          >
+            <Sparkles size={14} />
+            {searching || (discoverAlways && !linksReady)
+              ? 'جارٍ اكتشاف الروابط...'
+              : newLinkCount === 0
+              ? 'كل الروابط مكتشفة'
+              : `ربط تلقائي شامل${newLinkCount ? ` (${newLinkCount})` : ''}`}
+          </button>
           <button
             type="button"
             onClick={() => onOpenAddRelation()}
@@ -1079,6 +1144,72 @@ export function RelationshipMap({
             {presenting ? 'إنهاء العرض' : 'عرض تقديمي'}
           </button>
         </div>
+      </div>
+
+      {/* Who is on the map: the person in the centre, and which relatives */}
+      <div className="flex flex-wrap items-center gap-2 px-4 py-2.5 border-b border-slate-200 bg-slate-50/70 z-20">
+        <div className="w-full sm:w-72">
+          <EntityPicker
+            label="الشخص في مركز الخريطة"
+            hideLabel
+            index={index}
+            value={centered ? centerId : chosenCenter}
+            onChange={(id) => (id ? setCenter(id) : onChangeView({ trail: [], kin: null }))}
+          />
+        </div>
+        {view.trail.length > 1 && centered && (
+          <button
+            type="button"
+            onClick={() => onChangeView({ ...view, trail: view.trail.slice(0, -1) })}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-lg"
+          >
+            <Undo2 size={13} />
+            المركز السابق
+          </button>
+        )}
+        <div role="group" aria-label="الأقارب الظاهرون على الخريطة" className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: null, label: 'كل الروابط', on: view.kin === null, next: null },
+            {
+              id: 'family',
+              label: 'كل العائلة',
+              on: view.kin?.length === KIN_GROUPS.length,
+              next: KIN_GROUPS.map((g) => g.id),
+            },
+            ...KIN_GROUPS.map((g) => ({
+              id: g.id,
+              label: g.label,
+              on: view.kin?.includes(g.id) ?? false,
+              next: toggleKin(view.kin ?? [], g.id),
+            })),
+          ].map(({ id, label, on, next }) => (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={on}
+              disabled={id !== null && !centerId}
+              onClick={() => {
+                onChangeView({ trail: view.trail, kin: next?.length ? next : null });
+                if (next?.length) {
+                  setLayoutMode('tree');
+                  setLayer('all');
+                }
+              }}
+              className={`px-2.5 py-1 rounded-md text-xs font-semibold border transition-colors whitespace-nowrap disabled:opacity-50 ${
+                on ? 'bg-[#0f1f3d] text-white border-[#0f1f3d]' : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {centered && (
+          <p role="status" className="text-xs text-slate-600 tabular-nums ms-auto">
+            {view.kin && entities.length <= 1
+              ? 'لا أقارب مسجلين من الدرجات المختارة لهذا الشخص.'
+              : `يظهر ${entities.length} من ${index.entities.length}${scope.leftOut ? ` (الحد ${MAX_MAP_PEOPLE} على الخريطة)` : ''}`}
+          </p>
+        )}
       </div>
 
       {/* Unified Spatial Canvas */}
@@ -1239,7 +1370,7 @@ export function RelationshipMap({
             {layoutMode === 'tree' &&
               showFamily &&
               unified.familyStems.map((stem, idx) => {
-                const validChildren = stem.childNodes
+                const validChildren = [...stem.childNodes, ...stem.marriedChildren]
                   .map((ch) => {
                     const live = nodePositions.get(ch.id);
                     return live ? { ...ch, x: live.x, topY: live.y } : null;
@@ -1251,7 +1382,8 @@ export function RelationshipMap({
                 const minChildX = Math.min(...validChildren.map((c) => c.x));
                 const maxChildX = Math.max(...validChildren.map((c) => c.x));
                 const minChildTopY = Math.min(...validChildren.map((c) => c.topY));
-                const busY = Math.round(minChildTopY - 46);
+                // Higher when it crosses to another branch, so that it does not run into that branch's line.
+                const busY = Math.round(minChildTopY - (stem.marriedChildren.length > 0 ? 62 : 46));
 
                 const anyActive = validChildren.some((c) =>
                   stem.parentIds.some((pid) => isEdgeActive(pid, c.id))
@@ -1304,7 +1436,11 @@ export function RelationshipMap({
             const pos = nodePositions.get(entity.core.id);
             if (!pos) return null;
             const statusMeta = STATUS_META[entity.core.status] || STATUS_META.active;
-            const isSlideFocus = currentSlide?.core.id === entity.core.id;
+            const isSlideFocus = presenting
+              ? currentSlide?.core.id === entity.core.id
+              : centered && entity.core.id === centerId;
+            const kin = scope.kin.get(entity.core.id);
+            const hiddenLinks = scope.hidden.get(entity.core.id) ?? 0;
             const isExternal = !unified.familyIds.has(entity.core.id);
             const dimmed = Boolean(connectedToFocus && !connectedToFocus.has(entity.core.id));
 
@@ -1386,11 +1522,30 @@ export function RelationshipMap({
                       </div>
                       <div className={`text-[10px] font-semibold mt-0.5 ${statusMeta.textClass}`}>
                         {statusMeta.label}
-                        {isExternal && <span className="text-slate-500"> · علاقة خارجية</span>}
+                        {kin && <span className="text-[#7c5819]"> · {KIN_GROUPS.find((g) => g.id === kin)?.one}</span>}
+                        {isExternal && !view.kin && <span className="text-slate-500"> · علاقة خارجية</span>}
                       </div>
                     </>
                   )}
                 </div>
+                {centered && entity.core.id !== centerId && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setHoveredId(null);
+                      setCenter(entity.core.id);
+                    }}
+                    title="اجعله مركز الخريطة"
+                    aria-label={`اجعل ${entity.core.name} مركز الخريطة${hiddenLinks ? `، ${hiddenLinks} رابط غير ظاهر` : ''}`}
+                    className="absolute top-0 end-6 flex items-center gap-1 px-1.5 py-1 rounded-md bg-white border border-[#b48a3e]/60 text-[11px] font-bold text-[#7c5819] tabular-nums shadow-sm hover:bg-[#f6eedd]"
+                  >
+                    <Crosshair size={12} />
+                    {hiddenLinks > 0 && `+${hiddenLinks}`}
+                  </button>
+                )}
               </div>
             );
           })}
@@ -1411,11 +1566,11 @@ export function RelationshipMap({
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-4 h-0.5 border-t-2 border-dashed border-[#be123c] inline-block" />
-            نزاع / خصومة
+            خلاف
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-4 h-0.5 border-t-2 border-dashed border-[#b45309] inline-block" />
-            مشتبه / غير مؤكد
+            غير مؤكد
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-4 h-[2px] bg-[#1e40af] inline-block" />
@@ -1423,7 +1578,7 @@ export function RelationshipMap({
           </span>
           <span className="flex items-center gap-1.5">
             <span className="w-4 h-[2px] bg-[#0f766e] inline-block" />
-            شهادة / إثبات
+            مرجع / مستند
           </span>
         </div>
 

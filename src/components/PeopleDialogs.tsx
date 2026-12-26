@@ -1,8 +1,10 @@
-import { ReactNode, useMemo, useState } from 'react';
+import { ReactNode, useCallback, useState } from 'react';
 import { GitMerge, Route, X } from 'lucide-react';
-import { Entity, RelationEdge } from '../types/schema';
 import { DuplicateReason, findDuplicates, haveDifferentIds, shortestPath } from '../utils/people';
+import { PeopleIndex } from '../utils/peopleIndex';
+import { useAsync } from '../utils/useAsync';
 import { Dialog } from './Dialog';
+import { EntityPicker } from './EntityPicker';
 
 const MAX_SUGGESTIONS = 50;
 
@@ -11,36 +13,6 @@ const REASON_LABELS: Record<DuplicateReason, string> = {
   passport: 'نفس جواز السفر',
   name: 'نفس الاسم فقط، راجع قبل الدمج',
 };
-
-function EntitySelect({
-  label,
-  entities,
-  value,
-  onChange,
-}: {
-  label: string;
-  entities: Entity[];
-  value: string;
-  onChange: (id: string) => void;
-}) {
-  return (
-    <label className="block">
-      <span className="text-xs font-semibold text-slate-700 block mb-1">{label}</span>
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white"
-      >
-        <option value="">اختر...</option>
-        {entities.map((e) => (
-          <option key={e.core.id} value={e.core.id}>
-            {[e.core.name, e.identifiers.nationalId || e.identifiers.code].filter(Boolean).join(' — ')}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
 
 function Panel({ title, icon, onClose, children }: { title: string; icon: ReactNode; onClose: () => void; children: ReactNode }) {
   return (
@@ -62,26 +34,28 @@ function Panel({ title, icon, onClose, children }: { title: string; icon: ReactN
 }
 
 interface MergeDialogProps {
-  entities: Entity[];
+  index: PeopleIndex;
   onMerge: (keepId: string, dropId: string) => void;
   onClose: () => void;
 }
 
-export function MergeDialog({ entities, onMerge, onClose }: MergeDialogProps) {
+export function MergeDialog({ index, onMerge, onClose }: MergeDialogProps) {
   const [keepId, setKeepId] = useState('');
   const [dropId, setDropId] = useState('');
-  const duplicates = useMemo(() => findDuplicates(entities), [entities]);
-  const keep = entities.find((e) => e.core.id === keepId);
-  const drop = entities.find((e) => e.core.id === dropId);
+  const { value: duplicates = [], done } = useAsync(
+    useCallback((signal: AbortSignal) => findDuplicates(index.entities, signal), [index])
+  );
+  const keep = index.get(keepId);
+  const drop = index.get(dropId);
 
   return (
     <Panel title="دمج السجلات المكررة" icon={<GitMerge size={17} className="text-[#9a732f]" />} onClose={onClose}>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <EntitySelect label="السجل الذي يبقى" entities={entities} value={keepId} onChange={setKeepId} />
-        <EntitySelect label="السجل الذي يُدمج فيه" entities={entities} value={dropId} onChange={setDropId} />
+        <EntityPicker label="السجل الذي يبقى" index={index} value={keepId} onChange={setKeepId} />
+        <EntityPicker label="السجل الذي يُدمج فيه" index={index} value={dropId} onChange={setDropId} />
       </div>
       <p className="text-xs text-slate-600 leading-relaxed">
-        تنتقل الروابط والقضايا والسجلات المستوردة إلى السجل الباقي. عند اختلاف قيمة، تبقى قيمة السجل الأول وتُحفظ الأخرى ضمن سجلاته.
+        تنتقل الروابط والملفات والسجلات المستوردة إلى السجل الباقي. عند اختلاف قيمة، تبقى قيمة السجل الأول وتُحفظ الأخرى ضمن سجلاته.
         يمكن التراجع من زر «تراجع» حتى قفل البرنامج.
       </p>
       {keep && drop && haveDifferentIds(keep, drop) && (
@@ -105,8 +79,9 @@ export function MergeDialog({ entities, onMerge, onClose }: MergeDialogProps) {
       </div>
 
       <div className="pt-4 border-t border-slate-100 space-y-2">
-        <h4 className="text-xs font-bold text-[#0f1f3d]">تكرارات محتملة ({duplicates.length})</h4>
-        {duplicates.length === 0 && <p className="text-xs text-slate-500">لا توجد تكرارات واضحة.</p>}
+        <h4 className="text-xs font-bold text-[#0f1f3d]">تكرارات محتملة ({done ? duplicates.length : '…'})</h4>
+        {!done && <p className="text-xs text-slate-500">جارٍ البحث عن التكرارات...</p>}
+        {done && duplicates.length === 0 && <p className="text-xs text-slate-500">لا توجد تكرارات واضحة.</p>}
         <ul className="divide-y divide-slate-100">
           {duplicates.slice(0, MAX_SUGGESTIONS).map((d) => (
             <li key={`${d.keep.core.id}|${d.drop.core.id}`} className="py-2.5 flex items-center justify-between gap-3">
@@ -140,21 +115,20 @@ export function MergeDialog({ entities, onMerge, onClose }: MergeDialogProps) {
 }
 
 interface PathDialogProps {
-  entities: Entity[];
-  relations: RelationEdge[];
+  index: PeopleIndex;
   onSelectEntity: (id: string) => void;
   onClose: () => void;
 }
 
-export function PathDialog({ entities, relations, onSelectEntity, onClose }: PathDialogProps) {
+export function PathDialog({ index, onSelectEntity, onClose }: PathDialogProps) {
   const [fromId, setFromId] = useState('');
   const [toId, setToId] = useState('');
   const ready = fromId && toId && fromId !== toId;
-  const byId = useMemo(() => new Map(entities.map((e) => [e.core.id, e])), [entities]);
-  const path = useMemo(
-    () =>
-      ready ? shortestPath(relations.filter((r) => byId.has(r.sourceId) && byId.has(r.targetId)), fromId, toId) : null,
-    [ready, relations, byId, fromId, toId]
+  const { value: path, done } = useAsync(
+    useCallback(
+      async (signal: AbortSignal) => (ready ? shortestPath(index.relations, fromId, toId, signal) : null),
+      [ready, index, fromId, toId]
+    )
   );
 
   const person = (id: string) => (
@@ -163,22 +137,23 @@ export function PathDialog({ entities, relations, onSelectEntity, onClose }: Pat
       onClick={() => onSelectEntity(id)}
       className="font-bold text-[#0f1f3d] underline decoration-[#b48a3e] hover:text-[#9a732f]"
     >
-      {byId.get(id)?.core.name}
+      {index.get(id)?.core.name}
     </button>
   );
 
   return (
     <Panel title="أقصر مسار بين كيانين" icon={<Route size={17} className="text-[#9a732f]" />} onClose={onClose}>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <EntitySelect label="من" entities={entities} value={fromId} onChange={setFromId} />
-        <EntitySelect label="إلى" entities={entities} value={toId} onChange={setToId} />
+        <EntityPicker label="من" index={index} value={fromId} onChange={setFromId} />
+        <EntityPicker label="إلى" index={index} value={toId} onChange={setToId} />
       </div>
       <p className="text-xs text-slate-500">
         يعتمد على الروابط المثبتة على الخريطة فقط، لا على الروابط المكتشفة التي لم تُثبَّت بعد.
       </p>
       <div role="status">
-        {ready && !path && <p className="text-sm font-semibold text-slate-700">لا يوجد مسار يربط بينهما.</p>}
-        {path && (
+        {ready && !done && <p className="text-sm text-slate-600">جارٍ البحث عن المسار...</p>}
+        {ready && done && !path && <p className="text-sm font-semibold text-slate-700">لا يوجد مسار يربط بينهما.</p>}
+        {done && path && (
           <>
             <p className="text-sm font-semibold text-slate-700 mb-2">عدد الخطوات: {path.length}</p>
             <ol className="divide-y divide-slate-100 border border-slate-200 rounded-xl">

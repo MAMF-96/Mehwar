@@ -1,5 +1,5 @@
-import { useState, useMemo, ChangeEvent } from 'react';
-import { Upload, Database, CheckCircle2, FileSpreadsheet } from 'lucide-react';
+import { useCallback, useState, useMemo, ChangeEvent } from 'react';
+import { Upload, Database, CheckCircle2 } from 'lucide-react';
 import { Entity } from '../types/schema';
 import {
   parseTabularData,
@@ -8,22 +8,18 @@ import {
   canBeLinkKey,
   isDefaultLinkKey,
 } from '../utils/parser';
-import { decodeText } from '../utils/decode';
-import { ImportTable, isBinaryDbFormat, MAX_IMPORT_ROWS, readImportTables } from '../utils/bigDbFormats';
+import { useAsync } from '../utils/useAsync';
+import { ImportTable, readImportTables } from '../utils/bigDbFormats';
 
 interface ImportDatabaseViewProps {
-  entities: Entity[];
-  onCommitImport: (updatedEntities: Entity[], summary: string) => void;
+  entities: readonly Entity[];
+  /** False when the data changed while the import was being prepared, so nothing was stored */
+  onCommitImport: (before: readonly Entity[], updated: Entity[], summary: string) => Promise<boolean>;
 }
-
-const SAMPLE_CSV = `الاسم,الرقم القومي,رقم الهاتف,اسم الأم,جهة العمل,رقم القسيمة,قيمة المعاملة,ملاحظات المفتش
-طارق عبدالرحمن المنصوري,27403110101453,01224568901,سعاد حسن الشاذلي,شركة المنصوري للتطوير,INV-2026-884,1250000,مطابق للتسجيل الضريبي
-خالد عبدالرحمن المنصوري,27809150102217,01119044521,سعاد حسن الشاذلي,حساب فردي,INV-2026-901,3400000,رُصد تحويل متزامن
-رامي صلاح الدين عطية,28504020105518,01094455661,ليلى عبدالمقصود,مكتب استشارات مالية,INV-2026-902,980000,اسم جديد غير مسجل سابقاً`;
 
 export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseViewProps) {
   const [rawText, setRawText] = useState('');
-  const [sourceName, setSourceName] = useState('بيان_تحويلات_2026.csv');
+  const [sourceName, setSourceName] = useState('جدول منسوخ');
   // null = the user has not chosen, use the safe defaults
   const [selectedKeys, setSelectedKeys] = useState<string[] | null>(null);
   const [doneBanner, setDoneBanner] = useState<string | null>(null);
@@ -36,17 +32,21 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
 
   const table: ImportTable | undefined = tables[tableIndex];
   const parsed = useMemo(() => table ?? parseTabularData(rawText), [table, rawText]);
-  const tooManyRows = table !== undefined && table.totalRows > MAX_IMPORT_ROWS;
+  const tooManyRows = table !== undefined && table.totalRows > table.rows.length;
 
   const effectiveLinkKeys = useMemo(
     () => parsed.headers.filter((h) => (selectedKeys ? selectedKeys.includes(h) : isDefaultLinkKey(h))),
     [parsed.headers, selectedKeys]
   );
 
-  const previews = useMemo(
-    () => previewEntityResolution(parsed.rows, entities, effectiveLinkKeys),
-    [parsed.rows, entities, effectiveLinkKeys]
+  const { value: matched, done: matchingDone } = useAsync(
+    useCallback(
+      (signal: AbortSignal) => previewEntityResolution(parsed.rows, entities, effectiveLinkKeys, signal),
+      [parsed.rows, entities, effectiveLinkKeys]
+    )
   );
+  const previews = (matchingDone && matched) || [];
+  const [importing, setImporting] = useState(false);
 
   const matchedCount = previews.filter((p) => p.matchedEntityId || p.matchedRowIndex !== undefined).length;
   const newCount = previews.length - matchedCount;
@@ -59,16 +59,11 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
     setReadError(null);
     setReading(true);
     try {
-      if (isBinaryDbFormat(file.name)) {
-        const found = await readImportTables(file);
-        if (found.length === 0) throw new Error('لا توجد صفوف في الملف');
-        setTables(found);
-        setTableIndex(0);
-        setRawText('');
-      } else {
-        setRawText(decodeText(await file.arrayBuffer()));
-        setTables([]);
-      }
+      const found = await readImportTables(file);
+      if (found.length === 0) throw new Error('لا توجد صفوف في الملف');
+      setTables(found);
+      setTableIndex(0);
+      setRawText('');
       setSourceName(file.name);
       setSelectedKeys(null);
     } catch (err) {
@@ -87,15 +82,22 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
     );
   };
 
-  const handleImport = () => {
-    if (previews.length === 0 || tooManyRows) return;
-    const { updatedEntities, mergedCount, createdCount } = applyDatabaseImport(
+  const handleImport = async () => {
+    if (previews.length === 0 || tooManyRows || importing) return;
+    setImporting(true);
+    setReadError(null);
+    const { updatedEntities, mergedCount, createdCount } = await applyDatabaseImport(
       entities,
       previews,
-      table ? `${sourceName} — ${table.name}` : sourceName
+      table && table.name !== sourceName ? `${sourceName} — ${table.name}` : sourceName
     );
     const msg = `تم دمج ${mergedCount} سجل مع كيانات قائمة وإنشاء ${createdCount} كيان جديد مع الاحتفاظ بجميع الأعمدة (${parsed.headers.length} عمود).`;
-    onCommitImport(updatedEntities, msg);
+    const stored = await onCommitImport(entities, updatedEntities, msg);
+    setImporting(false);
+    if (!stored) {
+      setReadError('تغيّرت البيانات أثناء تجهيز الاستيراد، فلم يُحفظ شيء منه. اضغط زر الاستيراد مرة أخرى.');
+      return;
+    }
     setDoneBanner(msg);
     setRawText('');
     // The other sheets of the same file stay ready to import.
@@ -113,20 +115,6 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
             يقبل ملفات Excel وSQLite وAccess وCSV وJSON أو جدولاً منسوخاً بغض النظر عن الأعمدة — لا يتم حذف أي حقل غير معروف.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setSourceName('بيان_تحويلات_2026.csv');
-            setRawText(SAMPLE_CSV);
-            setTables([]);
-            setSelectedKeys(null);
-            setDoneBanner(null);
-          }}
-          className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#0f1f3d] bg-[#f6eedd] border border-[#b48a3e]/40 hover:bg-[#efe2c6] rounded-lg"
-        >
-          <FileSpreadsheet size={15} />
-          تحميل بيانات تجريبية جاهزة
-        </button>
       </div>
 
       {doneBanner && (
@@ -208,7 +196,7 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
           </label>
           {tooManyRows && (
             <p role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-semibold text-rose-800">
-              الجدول أكبر من حد الاستيراد ({MAX_IMPORT_ROWS} صف). ابحث فيه من «قواعد البيانات الضخمة» وأضف الصفوف المطلوبة فقط.
+              الجدول أكبر من حد الاستيراد ({table.rows.length} صف). ابحث فيه من «قواعد البيانات الضخمة» وأضف الصفوف المطلوبة فقط.
             </p>
           )}
         </div>
@@ -309,10 +297,12 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
           <div className="flex justify-end">
             <button
               type="button"
-              onClick={handleImport}
-              className="px-5 py-2.5 text-sm font-semibold text-white bg-[#0f1f3d] hover:bg-[#172d54] rounded-lg"
+              onClick={() => void handleImport()}
+              disabled={!matchingDone || importing}
+              className="px-5 py-2.5 text-sm font-semibold text-white bg-[#0f1f3d] hover:bg-[#172d54] rounded-lg disabled:opacity-60"
             >
-              تنفيذ الدمج والاستيراد ({previews.length} صف)
+              {importing ? 'جارٍ الاستيراد... ' : !matchingDone ? 'جارٍ مطابقة الصفوف... ' : ''}
+              تنفيذ الدمج والاستيراد ({parsed.rows.length} صف)
             </button>
           </div>
         </div>

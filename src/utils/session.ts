@@ -1,6 +1,6 @@
 import { AppState } from '../types/schema';
-import { saveVault } from './storage';
-import { changeVaultPassword, sealState, serializeBackup, VaultKeys, VaultRecord } from './vault';
+import { saveState, saveVault } from './storage';
+import { changeVaultPassword, createBackup, StoredPieces, VaultKeys, VaultRecord } from './vault';
 
 export type SaveStatus = 'saved' | 'saving' | 'failed';
 
@@ -15,7 +15,8 @@ export class VaultSession {
 
   constructor(
     public record: VaultRecord,
-    private keys: VaultKeys
+    private keys: VaultKeys,
+    private stored: StoredPieces
   ) {}
 
   get hasUnsavedChanges(): boolean {
@@ -37,9 +38,9 @@ export class VaultSession {
       const state = this.pending;
       if (!state) return;
       try {
-        const next = await sealState(this.record, this.keys, state);
-        await saveVault(next);
-        this.record = next;
+        const next = await saveState(this.record, this.keys, state, this.stored);
+        this.record = next.record;
+        this.stored = next.stored;
       } catch (err) {
         this.onStatus('failed');
         throw err;
@@ -59,8 +60,8 @@ export class VaultSession {
     });
   }
 
-  async exportBackup(state: AppState): Promise<string> {
-    return serializeBackup(await sealState(this.record, this.keys, state));
+  exportBackup(state: AppState): Promise<Blob> {
+    return createBackup(this.record, this.keys, state);
   }
 
   private enqueue(job: () => Promise<void>): Promise<void> {

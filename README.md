@@ -1,6 +1,6 @@
 # Mihwar (مِحور)
 
-Case, people and relationship workspace in Arabic. It runs on one computer, works offline, and connects to nothing.
+A general workspace in Arabic for people, files and the links between them. It is not made for one profession, and it brings no data of its own: it starts empty and shows what you import or enter. It runs on one computer, works offline, and connects to nothing.
 
 ## Run
 
@@ -26,6 +26,13 @@ Open <http://localhost:3000>. Always use this exact address: the browser ties th
 - **Limits of this protection:** it protects data while the app is locked. It does not protect an unlocked session, or a computer that has malware on it.
 
 Data from a version before encryption is found at the first start, encrypted, and then removed in its plain form. If that version ran at another address, export a JSON backup there and restore it here. Delete the old plain JSON file afterwards.
+
+## Large data
+
+- An import takes up to 1,000,000 rows from CSV, TSV, SQLite or Access, and 200,000 from one Excel sheet. The file search reads larger files without importing them.
+- All people are held in memory while the program is open. One million took about 1.5 GB in the browser and 20 seconds to open in our test. Two million or more may not fit.
+- The map draws at most 150 people at a time, around the person you choose. Buttons above it choose the relatives: parents, spouses, siblings, children, grandparents, uncles and aunts, cousins, nephews and nieces, grandchildren, and their spouses.
+- An old unencrypted JSON backup larger than about 500 MB cannot be read. Encrypted backups have no such limit.
 
 ## Local only
 

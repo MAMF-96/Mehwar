@@ -6,7 +6,7 @@ interface SetupVaultProps {
   /** Data of an earlier, unencrypted version was found on this device */
   hasLegacyData: boolean;
   needsOldPassword: boolean;
-  onCreate: (setup: { password: string; oldPassword: string; withDemoData: boolean }) => Promise<string | null>;
+  onCreate: (setup: { password: string; oldPassword: string }) => Promise<string | null>;
 }
 
 const INPUT = 'w-full h-10 px-3 rounded-lg border border-slate-300 text-sm focus:border-[#b48a3e]';
@@ -15,7 +15,6 @@ export function SetupVault({ hasLegacyData, needsOldPassword, onCreate }: SetupV
   const [oldPassword, setOldPassword] = useState('');
   const [password, setPassword] = useState('');
   const [confirmation, setConfirmation] = useState('');
-  const [withDemoData, setWithDemoData] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -27,7 +26,7 @@ export function SetupVault({ hasLegacyData, needsOldPassword, onCreate }: SetupV
       return;
     }
     setBusy(true);
-    setError(await onCreate({ password, oldPassword, withDemoData }));
+    setError(await onCreate({ password, oldPassword }));
     setBusy(false);
   };
 
@@ -61,13 +60,6 @@ export function SetupVault({ hasLegacyData, needsOldPassword, onCreate }: SetupV
           <span className="text-xs font-semibold text-slate-700 block mb-1">تأكيد كلمة المرور</span>
           <input type="password" required autoComplete="new-password" value={confirmation} onChange={(e) => setConfirmation(e.target.value)} className={INPUT} />
         </label>
-
-        {!hasLegacyData && (
-          <label className="flex items-center gap-2 text-xs text-slate-700">
-            <input type="checkbox" checked={withDemoData} onChange={(e) => setWithDemoData(e.target.checked)} />
-            البدء ببيانات تجريبية للتعرف على البرنامج
-          </label>
-        )}
 
         <div className="flex gap-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
           <AlertTriangle size={15} className="shrink-0 mt-0.5" />

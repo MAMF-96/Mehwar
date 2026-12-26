@@ -1,11 +1,13 @@
-import { useDeferredValue, useState, useRef, useEffect, useMemo } from 'react';
+import { useDeferredValue, useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { Search, X, Clock, Pin, FolderOpen, Archive, User, CornerDownLeft } from 'lucide-react';
 import { Entity, CaseFile, ArchivedSnapshot, SearchHistoryItem, WorkspacePreset } from '../types/schema';
 import { normalizeText, highlightQuery, formatDateAr } from '../utils/text';
+import { PeopleIndex } from '../utils/peopleIndex';
+import { useAsync } from '../utils/useAsync';
 import { Avatar } from './Avatar';
 
 interface GlobalSearchProps {
-  entities: Entity[];
+  index: PeopleIndex;
   cases: CaseFile[];
   archivedSnapshots: ArchivedSnapshot[];
   searchHistory: SearchHistoryItem[];
@@ -42,8 +44,63 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   );
 }
 
+/** The field that holds the match, for the line under the name. */
+function whereFound(entity: Entity, query: string, preset?: WorkspacePreset): { matchedIn: string; snippet: string } {
+  const norm = normalizeText(query);
+  const customLabelMap = new Map((preset?.customFields || []).map((f) => [f.key, f.label]));
+  const checks: Array<[string, string]> = [
+    ['الاسم', entity.core.name],
+    ['الاسم الإنجليزي', entity.core.nameEn || ''],
+    ['الصفة / الدور', entity.core.roleLabel || ''],
+    ['الرقم القومي', entity.identifiers.nationalId || ''],
+    ['رقم جواز السفر', entity.identifiers.passport || ''],
+    ['الكود المرجعي', entity.identifiers.code || ''],
+    ['البريد الإلكتروني', entity.identifiers.email || ''],
+    ['الهاتف', entity.identifiers.phones.join(' · ')],
+    ['تاريخ الميلاد', entity.identifiers.birthDate || ''],
+    ['تاريخ الوفاة', entity.identifiers.deathDate || ''],
+    ['اسم الأم', entity.identifiers.motherName || ''],
+    ['العنوان', entity.identifiers.address || ''],
+    ['الملاحظات', entity.notes || ''],
+  ];
+  // Include any extra dynamic identifier keys
+  const knownIdKeys = new Set([
+    'nationalId',
+    'passport',
+    'code',
+    'email',
+    'phones',
+    'birthDate',
+    'deathDate',
+    'motherName',
+    'address',
+  ]);
+  Object.entries(entity.identifiers || {}).forEach(([k, v]) => {
+    if (!knownIdKeys.has(k) && v !== null && v !== undefined) {
+      checks.push([k, String(v)]);
+    }
+  });
+  // Include all custom modeFields
+  Object.entries(entity.modeFields || {}).forEach(([k, v]) => {
+    if (v) {
+      checks.push([customLabelMap.get(k) || k, String(v)]);
+    }
+  });
+  // Include all imported dynamic records
+  entity.dynamicRecords.forEach((rec) => {
+    Object.entries(rec.fields).forEach(([k, v]) => {
+      if (v !== null && v !== undefined) {
+        checks.push([`${rec.sourceName} · ${k}`, String(v)]);
+      }
+    });
+  });
+
+  const hit = checks.find(([, val]) => normalizeText(val).includes(norm));
+  return { matchedIn: hit?.[0] ?? '', snippet: hit?.[1] ?? '' };
+}
+
 export function GlobalSearch({
-  entities,
+  index,
   cases,
   archivedSnapshots,
   searchHistory,
@@ -97,72 +154,30 @@ export function GlobalSearch({
     };
   }, [open]);
 
-  const results = useMemo(() => {
+  const { value: found, done } = useAsync(
+    useCallback(
+      async (signal: AbortSignal) => (normalizeText(deferredQuery) ? index.search(deferredQuery, { signal }) : []),
+      [deferredQuery, index]
+    )
+  );
+
+  const matchedEntities = useMemo(() => {
+    const people = found ?? [];
+    // Only the rows on screen need to say where the match is.
+    return {
+      length: people.length,
+      rows: people.slice(0, MAX_ROWS).map((entity) => ({ entity, ...whereFound(entity, deferredQuery, preset) })),
+    };
+  }, [found, deferredQuery, preset]);
+
+  const otherResults = useMemo(() => {
     const norm = normalizeText(deferredQuery);
     if (!norm) {
       return {
-        entities: [] as Array<{ entity: Entity; matchedIn: string; snippet: string }>,
         cases: [] as Array<{ item: CaseFile; snippet: string }>,
         archive: [] as Array<{ snap: ArchivedSnapshot; snippet: string }>,
       };
     }
-
-    const matchedEntities: Array<{ entity: Entity; matchedIn: string; snippet: string }> = [];
-    const customLabelMap = new Map((preset?.customFields || []).map((f) => [f.key, f.label]));
-
-    entities.forEach((entity) => {
-      const checks: Array<[string, string]> = [
-        ['الاسم', entity.core.name],
-        ['الاسم الإنجليزي', entity.core.nameEn || ''],
-        ['الصفة / الدور', entity.core.roleLabel || ''],
-        ['الرقم القومي', entity.identifiers.nationalId || ''],
-        ['رقم جواز السفر', entity.identifiers.passport || ''],
-        ['الكود المرجعي', entity.identifiers.code || ''],
-        ['البريد الإلكتروني', entity.identifiers.email || ''],
-        ['الهاتف', entity.identifiers.phones.join(' · ')],
-        ['تاريخ الميلاد', entity.identifiers.birthDate || ''],
-        ['تاريخ الوفاة', entity.identifiers.deathDate || ''],
-        ['اسم الأم', entity.identifiers.motherName || ''],
-        ['العنوان', entity.identifiers.address || ''],
-        ['الملاحظات', entity.notes || ''],
-      ];
-      // Include any extra dynamic identifier keys
-      const knownIdKeys = new Set([
-        'nationalId',
-        'passport',
-        'code',
-        'email',
-        'phones',
-        'birthDate',
-        'deathDate',
-        'motherName',
-        'address',
-      ]);
-      Object.entries(entity.identifiers || {}).forEach(([k, v]) => {
-        if (!knownIdKeys.has(k) && v !== null && v !== undefined) {
-          checks.push([k, String(v)]);
-        }
-      });
-      // Include all custom modeFields
-      Object.entries(entity.modeFields || {}).forEach(([k, v]) => {
-        if (v) {
-          checks.push([customLabelMap.get(k) || k, String(v)]);
-        }
-      });
-      // Include all imported dynamic records
-      entity.dynamicRecords.forEach((rec) => {
-        Object.entries(rec.fields).forEach(([k, v]) => {
-          if (v !== null && v !== undefined) {
-            checks.push([`${rec.sourceName} · ${k}`, String(v)]);
-          }
-        });
-      });
-
-      const hit = checks.find(([, val]) => normalizeText(val).includes(norm));
-      if (hit) {
-        matchedEntities.push({ entity, matchedIn: hit[0], snippet: hit[1] });
-      }
-    });
 
     const matchedCases: Array<{ item: CaseFile; snippet: string }> = [];
     cases
@@ -199,8 +214,9 @@ export function GlobalSearch({
       }
     });
 
-    return { entities: matchedEntities, cases: matchedCases, archive: matchedArchive };
-  }, [deferredQuery, entities, cases, archivedSnapshots, preset]);
+    return { cases: matchedCases, archive: matchedArchive };
+  }, [deferredQuery, cases, archivedSnapshots]);
+  const results = { entities: matchedEntities, ...otherResults };
 
   const totalCount = results.entities.length + results.cases.length + results.archive.length;
 
@@ -337,7 +353,7 @@ export function GlobalSearch({
                   }`}
                 >
                   <FolderOpen size={13} />
-                  القضايا الحالية ({results.cases.length})
+                  الملفات الحالية ({results.cases.length})
                 </button>
                 <button
                   type="button"
@@ -354,7 +370,9 @@ export function GlobalSearch({
               </div>
 
               <div className="max-h-80 overflow-y-auto p-2">
-                {totalCount === 0 ? (
+                {!done && totalCount === 0 ? (
+                  <p className="py-10 text-center text-sm text-slate-500">جارٍ البحث...</p>
+                ) : totalCount === 0 ? (
                   <div className="py-10 text-center text-sm text-slate-500">
                     لا توجد مطابقات لـ «<span className="font-semibold text-slate-800">{query}</span>» في السجلات الحالية أو الأرشيف.
                   </div>
@@ -363,7 +381,7 @@ export function GlobalSearch({
                     <p className="py-6 text-center text-xs text-slate-400">لا توجد مطابقات ضمن الأشخاص</p>
                   ) : (
                     <ul className="divide-y divide-slate-100">
-                      {results.entities.slice(0, MAX_ROWS).map(({ entity, matchedIn, snippet }) => (
+                      {results.entities.rows.map(({ entity, matchedIn, snippet }) => (
                         <li key={entity.core.id}>
                           <button
                             type="button"
@@ -393,7 +411,7 @@ export function GlobalSearch({
                   )
                 ) : activeTab === 'cases' ? (
                   results.cases.length === 0 ? (
-                    <p className="py-6 text-center text-xs text-slate-400">لا توجد مطابقات ضمن القضايا الحالية</p>
+                    <p className="py-6 text-center text-xs text-slate-400">لا توجد مطابقات ضمن الملفات الحالية</p>
                   ) : (
                     <ul className="divide-y divide-slate-100">
                       {results.cases.slice(0, MAX_ROWS).map(({ item, snippet }) => (

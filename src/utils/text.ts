@@ -90,8 +90,11 @@ export function highlightQuery(text: string, query: string): Array<{ text: strin
   return parts;
 }
 
+let idCount = 0;
+
+/** The counter keeps ids apart that are made in the same millisecond, as in a large import. */
 export function generateId(prefix: string): string {
-  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  return `${prefix}-${Date.now()}-${(idCount++).toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
 /**
