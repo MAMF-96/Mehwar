@@ -9,8 +9,9 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint --deny-warnings src tests",
+    "lint": "oxlint --deny-warnings src tests scripts",
     "test": "bun test",
+    "package": "bun scripts/package.ts",
     "check": "bun run typecheck && bun run lint && bun test && bun run build"
   },
   "dependencies": {

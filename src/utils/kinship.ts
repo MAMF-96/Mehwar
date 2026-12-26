@@ -3,6 +3,9 @@ import { Entity, RelationEdge } from '../types/schema';
 import type { PeopleIndex } from './peopleIndex';
 import { normalizeText } from './text';
 
+/** Ids of links that the program read from names of parents and partners start like this. */
+export const FAMILY_LINK = 'fam-';
+
 export type Kin =
   | 'parents'
   | 'spouses'
@@ -96,7 +99,8 @@ function readLabel(label: string): Kin | undefined {
 export function parentAndChild(edge: RelationEdge, source: Entity, target: Entity): { parent: Entity; child: Entity } | null {
   const kin = kinOfLabel(edge.label);
   if (kin !== 'parents' && kin !== 'children') return null;
-  const [a, b] = [source.generation ?? 1, target.generation ?? 1];
+  // Generations are set by hand. A link that was read from the names of the parents knows better.
+  const [a, b] = edge.id.startsWith(FAMILY_LINK) ? [1, 1] : [source.generation ?? 1, target.generation ?? 1];
   // Generations that the user set say it best. Equal ones say nothing, and the label decides.
   const sourceIsParent = a === b ? kin === 'children' : a < b;
   return sourceIsParent ? { parent: source, child: target } : { parent: target, child: source };
@@ -135,7 +139,11 @@ export function relativesOf(index: PeopleIndex, personId: string, shown: readonl
   // As in the tree, the children of one partner count as the children of both.
   const parents = (of: Iterable<string>) => withSpouses(direct(of, 'parents'));
   const children = (of: Iterable<string>) => direct(withSpouses(new Set(of)), 'children');
-  const siblings = (of: Iterable<string>) => new Set([...direct(of, 'siblings'), ...children(parents(of))]);
+  const siblings = (of: Iterable<string>) => {
+    const linked = direct(of, 'siblings');
+    // The brother of a brother: when parents are unknown, brothers may all be linked to one of them only.
+    return new Set([...linked, ...direct(linked, 'siblings'), ...children(parents(of))]);
+  };
 
   const me = [personId];
   const wants = (kin: Kin) => shown.includes(kin);

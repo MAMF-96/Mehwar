@@ -101,6 +101,8 @@ export function createRecordAssembler(delimiter: string, onRecord: (record: stri
 
   return {
     push,
+    /** Inside a quoted field that goes on in the next line */
+    isOpen: () => open,
     end() {
       while (buffer.length > 0) giveUp();
     },

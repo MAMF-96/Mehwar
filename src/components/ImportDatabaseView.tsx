@@ -10,14 +10,36 @@ import {
 } from '../utils/parser';
 import { useAsync } from '../utils/useAsync';
 import { ImportTable, readImportTables } from '../utils/bigDbFormats';
+import { splitMarriages } from '../utils/family';
+import { fieldKind } from '../utils/fields';
+import { BuildProgress, canBeLargeStore, LargeStoreInfo } from '../utils/largeStore';
+import { LargeStoresPanel } from './LargeStoresPanel';
+
+/** About a million rows. Larger files stay on the disk instead of in memory. */
+const LARGE_FILE_BYTES = 100_000_000;
 
 interface ImportDatabaseViewProps {
   entities: readonly Entity[];
   /** False when the data changed while the import was being prepared, so nothing was stored */
   onCommitImport: (before: readonly Entity[], updated: Entity[], summary: string) => Promise<boolean>;
+  largeStores: LargeStoreInfo[];
+  unreadableStores: string[];
+  building: (BuildProgress & { name: string }) | null;
+  onBuildLarge: (file: File) => void;
+  onCancelLarge: () => void;
+  onDeleteLarge: (store: Pick<LargeStoreInfo, 'id' | 'name' | 'rows'>) => void;
 }
 
-export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseViewProps) {
+export function ImportDatabaseView({
+  entities,
+  onCommitImport,
+  largeStores,
+  unreadableStores,
+  building,
+  onBuildLarge,
+  onCancelLarge,
+  onDeleteLarge,
+}: ImportDatabaseViewProps) {
   const [rawText, setRawText] = useState('');
   const [sourceName, setSourceName] = useState('جدول منسوخ');
   // null = the user has not chosen, use the safe defaults
@@ -31,12 +53,20 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
   const [reading, setReading] = useState(false);
 
   const table: ImportTable | undefined = tables[tableIndex];
-  const parsed = useMemo(() => table ?? parseTabularData(rawText), [table, rawText]);
+  const [largeFile, setLargeFile] = useState<File | null>(null);
+  const { parsed, isRegister } = useMemo(() => {
+    const read = table ?? parseTabularData(rawText);
+    const register = splitMarriages(read);
+    return { parsed: register ?? read, isRegister: register !== null };
+  }, [table, rawText]);
   const tooManyRows = table !== undefined && table.totalRows > table.rows.length;
 
   const effectiveLinkKeys = useMemo(
-    () => parsed.headers.filter((h) => (selectedKeys ? selectedKeys.includes(h) : isDefaultLinkKey(h))),
-    [parsed.headers, selectedKeys]
+    () => parsed.headers.filter((h) => (
+        // A register often has only names. A name that several people have still joins nobody.
+        selectedKeys ? selectedKeys.includes(h) : isDefaultLinkKey(h) || (isRegister && fieldKind(h) === 'name')
+      )),
+    [parsed.headers, selectedKeys, isRegister]
   );
 
   const { value: matched, done: matchingDone } = useAsync(
@@ -57,11 +87,19 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
     if (!file) return;
     setDoneBanner(null);
     setReadError(null);
+    setLargeFile(null);
+    if (canBeLargeStore(file.name) && file.size > LARGE_FILE_BYTES) {
+      input.value = '';
+      setTables([]);
+      onBuildLarge(file);
+      return;
+    }
     setReading(true);
     try {
       const found = await readImportTables(file);
       if (found.length === 0) throw new Error('لا توجد صفوف في الملف');
       setTables(found);
+      setLargeFile(canBeLargeStore(file.name) ? file : null);
       setTableIndex(0);
       setRawText('');
       setSourceName(file.name);
@@ -112,7 +150,7 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
         <div>
           <h1 className="text-2xl font-bold text-[#0f1f3d]">استيراد قاعدة بيانات خارجية</h1>
           <p className="text-sm text-slate-600 mt-1">
-            يقبل ملفات Excel وSQLite وAccess وCSV وJSON أو جدولاً منسوخاً بغض النظر عن الأعمدة — لا يتم حذف أي حقل غير معروف.
+            يقبل ملفات Excel وSQLite وAccess وCSV وJSON أو جدولاً منسوخاً، ويحتفظ بكل الأعمدة. تُبنى شجرة العائلة من أعمدة اسم الأب واسم الأم واسم الزوج أو الزوجة. الملفات النصية الأكبر من 100 ميجابايت تُضاف كقاعدة كبيرة على القرص.
           </p>
         </div>
       </div>
@@ -129,6 +167,8 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
           {readError}
         </div>
       )}
+
+      <LargeStoresPanel stores={largeStores} unreadable={unreadableStores} building={building} onCancel={onCancelLarge} onDelete={onDeleteLarge} />
 
       {/* Input Zone */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
@@ -148,8 +188,8 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
               {reading ? 'جارٍ قراءة الملف...' : 'اختر ملف Excel أو SQLite أو Access أو CSV أو JSON'}
               <input
                 type="file"
-                accept=".csv,.tsv,.json,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.sqlite,.sqlite3,.db,.db3,.s3db,.sl3,.mdb,.accdb"
-                disabled={reading}
+                accept=".csv,.tsv,.psv,.json,.jsonl,.ndjson,.sql,.xml,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.sqlite,.sqlite3,.db,.db3,.s3db,.sl3,.mdb,.accdb"
+                disabled={reading || building !== null}
                 onChange={handleFileUpload}
                 className="hidden"
               />
@@ -195,9 +235,25 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
             </select>
           </label>
           {tooManyRows && (
-            <p role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-semibold text-rose-800">
-              الجدول أكبر من حد الاستيراد ({table.rows.length} صف). ابحث فيه من «قواعد البيانات الضخمة» وأضف الصفوف المطلوبة فقط.
-            </p>
+            <div role="alert" className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs font-semibold text-amber-900 space-y-2">
+              <p>
+                الجدول أكبر من حد الاستيراد إلى الذاكرة ({table.rows.length} صف).{' '}
+                {largeFile ? 'أضفه كقاعدة كبيرة تبقى على القرص.' : 'احفظه بصيغة CSV ثم اختره من جديد ليُضاف كقاعدة كبيرة.'}
+              </p>
+              {largeFile && (
+                <button
+                  type="button"
+                  disabled={building !== null}
+                  onClick={() => {
+                    setTables([]);
+                    onBuildLarge(largeFile);
+                  }}
+                  className="px-4 py-2 rounded-lg bg-[#0f1f3d] text-white font-bold"
+                >
+                  إضافة كقاعدة كبيرة
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}

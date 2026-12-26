@@ -4,6 +4,7 @@ import { Entity, CaseFile, ArchivedSnapshot, SearchHistoryItem, WorkspacePreset 
 import { normalizeText, highlightQuery, formatDateAr } from '../utils/text';
 import { PeopleIndex } from '../utils/peopleIndex';
 import { useAsync } from '../utils/useAsync';
+import { useLargePeople } from '../utils/useLargePeople';
 import { Avatar } from './Avatar';
 
 interface GlobalSearchProps {
@@ -161,14 +162,19 @@ export function GlobalSearch({
     )
   );
 
+  const large = useLargePeople();
+  const { value: foundLarge, done: largeDone } = useAsync(
+    useCallback((signal: AbortSignal) => large.search(deferredQuery, MAX_ROWS, signal), [deferredQuery, large])
+  );
+
   const matchedEntities = useMemo(() => {
-    const people = found ?? [];
+    const people = [...(found ?? []), ...(foundLarge ?? []).filter((e) => !index.get(e.core.id))];
     // Only the rows on screen need to say where the match is.
     return {
       length: people.length,
       rows: people.slice(0, MAX_ROWS).map((entity) => ({ entity, ...whereFound(entity, deferredQuery, preset) })),
     };
-  }, [found, deferredQuery, preset]);
+  }, [found, foundLarge, index, deferredQuery, preset]);
 
   const otherResults = useMemo(() => {
     const norm = normalizeText(deferredQuery);
@@ -370,7 +376,7 @@ export function GlobalSearch({
               </div>
 
               <div className="max-h-80 overflow-y-auto p-2">
-                {!done && totalCount === 0 ? (
+                {!(done && largeDone) && totalCount === 0 ? (
                   <p className="py-10 text-center text-sm text-slate-500">جارٍ البحث...</p>
                 ) : totalCount === 0 ? (
                   <div className="py-10 text-center text-sm text-slate-500">

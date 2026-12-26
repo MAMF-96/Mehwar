@@ -2,7 +2,9 @@ import { useCallback, useId, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { Entity } from '../types/schema';
 import { PeopleIndex } from '../utils/peopleIndex';
+import { isLargeId } from '../utils/largeStore';
 import { useAsync } from '../utils/useAsync';
+import { useLargePeople } from '../utils/useLargePeople';
 
 const MAX_OPTIONS = 12;
 
@@ -22,6 +24,7 @@ interface EntityPickerProps {
 /** Finds one person by any of their data. A plain select cannot list a million people. */
 export function EntityPicker({ label, index, value, onChange, hideLabel = false }: EntityPickerProps) {
   const listId = useId();
+  const large = useLargePeople();
   const [query, setQuery] = useState<string | null>(null);
   const selected = value ? index.get(value) : undefined;
   const open = query !== null;
@@ -31,13 +34,17 @@ export function EntityPicker({ label, index, value, onChange, hideLabel = false 
       async (signal: AbortSignal) => {
         if (query === null) return [];
         if (!query.trim()) return index.entities.slice(0, MAX_OPTIONS);
-        return index.search(query, { max: MAX_OPTIONS, signal });
+        const own = await index.search(query, { max: MAX_OPTIONS, signal });
+        if (own.length === MAX_OPTIONS) return own;
+        const more = await large.search(query, MAX_OPTIONS, signal);
+        return [...own, ...more.filter((e) => !index.get(e.core.id))].slice(0, MAX_OPTIONS);
       },
-      [index, query]
+      [index, query, large]
     )
   );
 
-  const choose = (id: string) => {
+  const choose = async (id: string) => {
+    if (isLargeId(id) && !index.get(id)) await large.bring(id);
     onChange(id);
     setQuery(null);
   };
@@ -72,13 +79,13 @@ export function EntityPicker({ label, index, value, onChange, hideLabel = false 
                 setQuery(null);
               } else if (e.key === 'Enter' && open) {
                 e.preventDefault();
-                if (done && found?.[0]) choose(found[0].core.id);
+                if (done && found?.[0]) void choose(found[0].core.id);
               }
             }}
             className="w-full h-10 ps-9 pe-9 rounded-lg border border-slate-300 text-sm bg-white text-slate-900"
           />
           {selected && !open && value && (
-            <button type="button" onClick={() => choose('')} aria-label={`مسح: ${label}`} className="absolute end-2 p-1 text-slate-400">
+            <button type="button" onClick={() => void choose('')} aria-label={`مسح: ${label}`} className="absolute end-2 p-1 text-slate-400">
               <X size={14} />
             </button>
           )}
@@ -97,7 +104,7 @@ export function EntityPicker({ label, index, value, onChange, hideLabel = false 
             <li key={e.core.id} role="option" aria-selected={e.core.id === value}>
               <button
                 type="button"
-                onClick={() => choose(e.core.id)}
+                onClick={() => void choose(e.core.id)}
                 className="w-full px-3 py-2 text-start text-sm text-slate-900 hover:bg-slate-100 focus:bg-slate-100"
               >
                 {describe(e)}

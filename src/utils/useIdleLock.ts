@@ -4,10 +4,12 @@ const LOCK_AFTER_MS = 10 * 60_000;
 const WARN_AFTER_MS = 9 * 60_000;
 const ACTIVITY = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const;
 
-/** Locks after ten minutes without input. Returns true during the last minute. */
-export function useIdleLock(onLock: () => void): boolean {
+/** Locks after ten minutes without input, but not during long work. Returns true during the last minute. */
+export function useIdleLock(onLock: () => void, busy = false): boolean {
   const [warning, setWarning] = useState(false);
   useEffect(() => {
+    setWarning(false);
+    if (busy) return;
     let last = Date.now();
     // Compares clock times: timers stop while the computer sleeps.
     const check = () => {
@@ -35,6 +37,6 @@ export function useIdleLock(onLock: () => void): boolean {
       ACTIVITY.forEach((type) => window.removeEventListener(type, onActivity, { capture: true }));
       document.removeEventListener('visibilitychange', check);
     };
-  }, [onLock]);
+  }, [onLock, busy]);
   return warning;
 }

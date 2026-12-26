@@ -68,6 +68,18 @@ async function decrypt(key: CryptoKey, { iv, data }: Sealed, label = ''): Promis
   return new Uint8Array(await crypto.subtle.decrypt(aes(iv, label), key, data));
 }
 
+/** One run of bytes, for the files of large databases. The label ties the bytes to their place. */
+export async function sealBytes(key: CryptoKey, plain: Bytes, label: string): Promise<Bytes> {
+  const { iv, data } = await encrypt(key, plain, label);
+  const out = new Uint8Array(iv.length + data.length);
+  out.set(iv);
+  out.set(data, iv.length);
+  return out;
+}
+
+export const openBytes = (key: CryptoKey, sealed: Bytes, label: string): Promise<Bytes> =>
+  decrypt(key, { iv: sealed.subarray(0, 12), data: sealed.subarray(12) }, label);
+
 const encodeJson = (value: unknown): Bytes => new TextEncoder().encode(JSON.stringify(value));
 const decodeJson = (bytes: Bytes): unknown => JSON.parse(new TextDecoder().decode(bytes));
 

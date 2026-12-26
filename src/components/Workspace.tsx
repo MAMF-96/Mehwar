@@ -40,6 +40,18 @@ import { dueCases, needsBackup } from '../utils/reminders';
 import { useIdleLock } from '../utils/useIdleLock';
 import { discoverNewLinks } from '../utils/autoLinker';
 import { createIndexer, Indexer } from '../utils/peopleIndex';
+import { buildFamilyLinks, FamilyLinks } from '../utils/family';
+import {
+  buildLargeStore,
+  BuildProgress,
+  deleteLargeStore,
+  isLargeId,
+  LargePeople,
+  LargeStoreInfo,
+  listLargeStores,
+  openLargePeople,
+} from '../utils/largeStore';
+import { LargePeopleAccess, LargePeopleContext } from '../utils/useLargePeople';
 import { GlobalSearch } from './GlobalSearch';
 import { DashboardView } from './DashboardView';
 import { AUTO_DISCOVER_MAX, MapView, RelationshipMap } from './RelationshipMap';
@@ -91,6 +103,11 @@ interface WorkspaceProps {
 function inDomain<T extends { domain?: WorkspaceDomain }>(items: T[], domain: WorkspaceDomain): T[] {
   const belongs = (item: T) => (item.domain || 'default') === domain;
   return items.every(belongs) ? items : items.filter(belongs);
+}
+
+function familySummary({ children, marriages, unresolved }: FamilyLinks): string {
+  const missing = unresolved > 0 ? ` بقي ${unresolved} شخص بلا والدين: الاسم غير موجود أو يحمله أكثر من شخص.` : '';
+  return `شجرة العائلة: رُبط ${children} ابن أو ابنة بالوالدين، و${marriages} زواج.${missing}`;
 }
 
 /** Everything the admin sees. Mounted only while unlocked, so locking drops the data from memory. */
@@ -221,7 +238,24 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleLockApp]);
 
-  const idleWarning = useIdleLock(handleLockApp);
+  // Databases that are too large for memory. They stay on the disk.
+  const [largeStores, setLargeStores] = useState<LargeStoreInfo[]>([]);
+  const [unreadableStores, setUnreadableStores] = useState<string[]>([]);
+  const [largePeople, setLargePeople] = useState<LargePeople | null>(null);
+  const [building, setBuilding] = useState<(BuildProgress & { name: string }) | null>(null);
+  const buildAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => buildAbort.current?.abort(), []);
+  const refreshLargeStores = useCallback(async () => {
+    const { stores, unreadable } = await listLargeStores(session.dataKey);
+    setLargePeople(await openLargePeople(stores, session.dataKey));
+    setLargeStores(stores);
+    setUnreadableStores(unreadable);
+  }, [session]);
+  useEffect(() => {
+    refreshLargeStores().catch((err) => showToast(`تعذّر فتح القواعد الكبيرة: ${String(err)}`));
+  }, [refreshLargeStores, showToast]);
+
+  const idleWarning = useIdleLock(handleLockApp, building !== null);
 
   // Paper is white: a report printed in dark mode would come out unreadable.
   useEffect(() => {
@@ -414,6 +448,17 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
     [showToast]
   );
 
+  const handleBuildFamily = async () => {
+    const before = latestIndex.current;
+    const family = await buildFamilyLinks(before);
+    if (latestIndex.current !== before) {
+      showToast('تغيّرت البيانات أثناء بناء الشجرة. اضغط الزر مرة أخرى.');
+      return;
+    }
+    if (family.edges.length > 0) setState((prev) => ({ ...prev, relations: [...prev.relations, ...family.edges] }));
+    showToast(familySummary(family));
+  };
+
   const handleAutoLinkAll = useCallback(
     (newEdges: RelationEdge[], more: boolean) => {
       if (newEdges.length === 0) {
@@ -430,22 +475,95 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
   );
 
   const handleCommitImport = async (before: readonly Entity[], updated: Entity[], summary: string) => {
-    const next = indexer(updated, domainRelations);
+    const people = indexer(updated, domainRelations);
+    await people.prepare();
+    const family = await buildFamilyLinks(people);
+    const relations = family.edges.length > 0 ? [...domainRelations, ...family.edges] : domainRelations;
+    const next = indexer(updated, relations);
     await next.prepare();
     // On request only when there are very many people: see the button on the map.
     const found = updated.length <= AUTO_DISCOVER_MAX ? (await discoverNewLinks(next, activePreset)).edges.length : 0;
     // Someone edited in the meantime: storing this list would undo that edit.
-    if (latestIndex.current.entities !== before) return false;
+    if (latestIndex.current.entities !== before || latestIndex.current.relations !== domainRelations) return false;
     setState((prev) => ({
       ...prev,
       entities:
         prev.entities === before
           ? updated
           : [...prev.entities.filter((e) => (e.domain || 'default') !== activeDomain), ...updated],
+      relations: family.edges.length > 0 ? [...prev.relations, ...family.edges] : prev.relations,
     }));
-    showToast(found > 0 ? `${summary} — اكتُشف ${found} رابط تلقائي جاهز في الخريطة.` : summary);
+    showToast(
+      [
+        summary,
+        (family.edges.length > 0 || family.unresolved > 0) && familySummary(family),
+        found > 0 && `اكتُشف ${found} رابط تلقائي جاهز في الخريطة.`,
+      ]
+        .filter(Boolean)
+        .join(' — ')
+    );
     return true;
   };
+
+  const handleBuildLarge = async (file: File) => {
+    const abort = new AbortController();
+    buildAbort.current = abort;
+    setBuilding({ name: file.name, part: 0, rows: 0 });
+    try {
+      const store = await buildLargeStore(
+        file,
+        session.dataKey,
+        (progress) => setBuilding({ name: file.name, ...progress }),
+        abort.signal
+      );
+      await refreshLargeStores();
+      setState((prev) => withAudit(prev, 'إضافة قاعدة كبيرة', `أُضيفت «${store.name}» (${store.rows} صف).`));
+      showToast(`القاعدة جاهزة: ${store.rows.toLocaleString('en-US')} صف. ابحث عن شخص لعرض عائلته.`);
+    } catch (err) {
+      showToast(abort.signal.aborted ? 'أُلغي تجهيز القاعدة.' : `تعذّر تجهيز القاعدة: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setBuilding(null);
+    }
+  };
+
+  const handleDeleteLarge = async (store: Pick<LargeStoreInfo, 'id' | 'name' | 'rows'>) => {
+    await deleteLargeStore(store.id);
+    await refreshLargeStores();
+    setState((prev) => withAudit(prev, 'حذف قاعدة كبيرة', `حُذفت «${store.name}» (${store.rows} صف) من هذا الجهاز.`));
+  };
+
+  const broughtIn = useRef(new Set<string>());
+  const largeAccess = useMemo<LargePeopleAccess>(
+    () => ({
+      search: async (query, max, signal) => largePeople?.search(query, max, signal) ?? [],
+      bring: async (id) => {
+        const family = await largePeople?.family(id).catch((err) => {
+          showToast(`تعذّرت قراءة القاعدة الكبيرة: ${String(err)}`);
+          return null;
+        });
+        if (!family) return;
+        broughtIn.current.add(id);
+        const { current } = latestIndex;
+        const entities = family.entities.filter((e) => !current.get(e.core.id));
+        const relations = family.relations.filter(
+          (r) => !current.relationsOf(r.sourceId).some((o) => o.sourceId === r.targetId || o.targetId === r.targetId)
+        );
+        if (entities.length === 0 && relations.length === 0) return;
+        setState((prev) => ({
+          ...prev,
+          entities: [...prev.entities, ...entities],
+          relations: [...prev.relations, ...relations],
+        }));
+      },
+    }),
+    [largePeople, showToast]
+  );
+  // Whoever moves to the centre of the map brings the next relatives with them.
+  const mapCenter = mapView.trail.at(-1);
+  useEffect(() => {
+    if (!mapCenter || !isLargeId(mapCenter) || broughtIn.current.has(mapCenter)) return;
+    void largeAccess.bring(mapCenter);
+  }, [mapCenter, largeAccess]);
 
   const handleAttachHitToEntity = useCallback(
     (entityId: string, hit: BigSearchHit) => {
@@ -860,6 +978,7 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
   }
 
   return (
+    <LargePeopleContext.Provider value={largeAccess}>
     <div className="min-h-screen flex bg-[#f8fafc] text-slate-900" dir="rtl">
       {/* Desktop Persistent Sidebar */}
       <aside className="hidden lg:block w-[256px] shrink-0 h-screen sticky top-0 no-print">
@@ -898,7 +1017,8 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
               searchHistory={state.searchHistory}
               preset={activePreset}
               onRecordSearch={handleRecordSearch}
-              onSelectEntity={(id) => {
+              onSelectEntity={async (id) => {
+                if (isLargeId(id) && !index.get(id)) await largeAccess.bring(id);
                 setFocusSnapshotContext(null);
                 setFocusEntityId(id);
               }}
@@ -1025,6 +1145,7 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
               onOpenAddRelation={(sourceId) => setRelationModalSourceId(sourceId || '')}
               onOpenPath={() => setShowPath(true)}
               onAutoLinkAll={handleAutoLinkAll}
+              onBuildFamily={handleBuildFamily}
             />
           )}
 
@@ -1098,6 +1219,12 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
             <ImportDatabaseView
               entities={domainEntities}
               onCommitImport={handleCommitImport}
+              largeStores={largeStores}
+              unreadableStores={unreadableStores}
+              building={building}
+              onBuildLarge={(file) => void handleBuildLarge(file)}
+              onCancelLarge={() => buildAbort.current?.abort()}
+              onDeleteLarge={(store) => void handleDeleteLarge(store)}
             />
           )}
 
@@ -1302,6 +1429,7 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
         </div>
       )}
     </div>
+    </LargePeopleContext.Provider>
   );
 }
 

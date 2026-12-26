@@ -49,6 +49,12 @@ export function createPlainReader(onRow: RowHandler): RecordReader {
   });
 }
 
+/** Long numbers in the first row mean the file has no header row. */
+export function readHeaders(cells: string[]): { headers: string[]; isData: boolean } {
+  const isData = cells.some((c) => /[\d٠-٩]{5}/.test(c));
+  return { headers: uniqueHeaders(isData ? cells.map(() => '') : cells), isData };
+}
+
 export function createDelimitedReader(onRow: RowHandler, fixedDelimiter?: string): RecordReader {
   let headers: string[] | null = null;
   let delimiter = fixedDelimiter ?? ',';
@@ -58,10 +64,9 @@ export function createDelimitedReader(onRow: RowHandler, fixedDelimiter?: string
     if (!record.trim()) return;
     const cells = parseDelimitedLine(record, delimiter);
     if (!headers) {
-      // Long numbers in the first row mean the file has no header row.
-      const isData = cells.some((c) => /[\d٠-٩]{5}/.test(c));
-      headers = uniqueHeaders(isData ? cells.map(() => '') : cells);
-      if (!isData) return;
+      const first = readHeaders(cells);
+      headers = first.headers;
+      if (!first.isData) return;
     }
     const fields: Record<string, string> = {};
     const width = Math.max(headers.length, cells.length);

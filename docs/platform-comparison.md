@@ -83,7 +83,7 @@ Cases ──archive──> read-only snapshot ──> deep search
 | Requirement | State | Where it lives |
 |---|---|---|
 | Single flexible Custom Mode | Done | `OnboardingWizard`, `SettingsView` |
-| Schema-less import and auto-linking | Done for CSV, JSON, Excel, SQLite and Access, up to 1,000,000 rows per table (200,000 per Excel sheet). Larger tables, SQL and XML can be searched and attached row by row | `utils/parser.ts`, `utils/bigDbFormats.ts`, `utils/autoLinker.ts` |
+| Schema-less import and auto-linking | Done for CSV, JSON, Excel, SQLite and Access, up to 1,000,000 rows per table (200,000 per Excel sheet). Larger text files stay on the disk as an encrypted, indexed database (tested with 100,000,000 rows). Parents, children and partners are linked from the name columns | `utils/parser.ts`, `utils/bigDbFormats.ts`, `utils/autoLinker.ts` |
 | Interactive map and tree | Done. Tested with 1,000,000 people; it draws at most 150 at a time, around a chosen person, with a choice of family levels | `RelationshipMap` |
 | Focus Mode: photo left in Arabic, right in English, details 75% | Done | `FocusDetailView` |
 | Full case archive | Done. Reopening a case keeps its snapshot | `ArchiveVaultView` |
@@ -95,4 +95,4 @@ Cases ──archive──> read-only snapshot ──> deep search
 
 - One admin and one computer. Several admins, or staff on other computers, would need a server, which the local-only rule excludes.
 - Staff names on submissions are typed by hand. They are a claim, not proof of identity.
-- All workspace data is held in memory while unlocked; a save writes only the parts that changed. One million people were tested and took about 1.5 GB. Larger sets belong in the file search.
+- All workspace data is held in memory while unlocked; a save writes only the parts that changed. One million people were tested and took about 1.5 GB. Larger sets stay on the disk as large databases, and only the people you choose come into memory.

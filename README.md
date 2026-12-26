@@ -11,6 +11,8 @@ bun install
 bun run start
 ```
 
+**For a computer without internet**, run `bun run package` on a connected one. It makes one file that needs no installation. See [docs/offline-install.md](docs/offline-install.md).
+
 Open <http://localhost:3000>. Always use this exact address: the browser ties the saved data to it.
 
 ## Your data
@@ -27,10 +29,26 @@ Open <http://localhost:3000>. Always use this exact address: the browser ties th
 
 Data from a version before encryption is found at the first start, encrypted, and then removed in its plain form. If that version ran at another address, export a JSON backup there and restore it here. Delete the old plain JSON file afterwards.
 
+## Family tree from columns
+
+After each import, the program reads the columns for the father's name, the mother's name, and the husband or wife, in Arabic or English. **بناء شجرة العائلة** on the map does the same for people who are already there.
+
+- If the father and the mother of a person are recorded as married to each other, the person is linked to both as son or daughter.
+- The marriage can stand in the row of the husband, in the row of the wife, or in a separate table with only a husband and a wife column.
+- If both names are found but no marriage is recorded, the link is a dashed, suspected one.
+- Names match when they are equal, or when one goes on after three equal words. A parent less than 12 years older than the child is ruled out.
+- **If several people have the same name, nobody is linked.** The message after the import says how many people have no parents for this reason, or because the name is not in the data.
+
 ## Large data
 
-- An import takes up to 1,000,000 rows from CSV, TSV, SQLite or Access, and 200,000 from one Excel sheet. The file search reads larger files without importing them.
-- All people are held in memory while the program is open. One million took about 1.5 GB in the browser and 20 seconds to open in our test. Two million or more may not fit.
+- **Text files over 100 MB, or with more rows than fit in memory, stay on the disk** as a large database: CSV, TSV, JSON lines, SQL or XML. They are encrypted, and searches read only the parts they need.
+- Search a large database by the first two words of a name or more, or by a whole number. The person you choose comes into the workspace with the relatives, up to 150 people, and moving the centre of the map brings the next ones.
+- A name that more than 200 rows share is not followed, because it cannot show who is who.
+- Backups do not contain large databases. Keep the original files. People who were brought into the workspace are in the backup.
+- Save large Excel, SQLite and Access tables as CSV first: those formats are opened as a whole, in memory.
+
+- A normal import, into memory, takes up to 1,000,000 rows from CSV, TSV, SQLite or Access, and 200,000 from one Excel sheet. The file search reads larger files without importing them.
+- All people of the workspace are held in memory while the program is open. One million took about 1.5 GB in the browser and 20 seconds to open in our test. Two million or more may not fit.
 - The map draws at most 150 people at a time, around the person you choose. Buttons above it choose the relatives: parents, spouses, siblings, children, grandparents, uncles and aunts, cousins, nephews and nieces, grandchildren, and their spouses.
 - An old unencrypted JSON backup larger than about 500 MB cannot be read. Encrypted backups have no such limit.
 

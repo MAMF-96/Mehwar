@@ -16,6 +16,7 @@ import {
   Sparkles,
   Crosshair,
   Undo2,
+  Users,
 } from 'lucide-react';
 import { Entity, RelationEdge, WorkspacePreset } from '../types/schema';
 import { STATUS_META } from '../data/presets';
@@ -47,6 +48,8 @@ interface RelationshipMapProps {
   onOpenAddEntity: () => void;
   onOpenAddRelation: (sourceId?: string) => void;
   onOpenPath: () => void;
+  /** Reads the names of parents and partners of everyone again */
+  onBuildFamily: () => Promise<void>;
   onAutoLinkAll: (newEdges: RelationEdge[], more: boolean) => void;
 }
 
@@ -596,6 +599,7 @@ export function RelationshipMap({
   onOpenAddRelation,
   onOpenPath,
   onAutoLinkAll,
+  onBuildFamily,
 }: RelationshipMapProps) {
   const [layoutMode, setLayoutMode] = useState<'tree' | 'graph'>('tree');
   const [layer, setLayer] = useState<LayerFilter>('all');
@@ -638,6 +642,7 @@ export function RelationshipMap({
   const unified = useMemo(() => buildUnifiedFamilyMap(entities, relations), [entities, relations]);
   const graphPositions = useMemo(() => buildFreeNetworkPositions(entities, relations, centered ? centerId : undefined), [entities, relations, centered, centerId]);
   const discoverAlways = index.entities.length <= AUTO_DISCOVER_MAX;
+  const [buildingFamily, setBuildingFamily] = useState(false);
   // Holds the data it was asked for: a change in the meantime cancels the request.
   const [requested, setRequested] = useState<PeopleIndex>();
   const searching = requested === index;
@@ -1098,6 +1103,19 @@ export function RelationshipMap({
               : newLinkCount === 0
               ? 'كل الروابط مكتشفة'
               : `ربط تلقائي شامل${newLinkCount ? ` (${newLinkCount})` : ''}`}
+          </button>
+          <button
+            type="button"
+            disabled={buildingFamily}
+            onClick={() => {
+              setBuildingFamily(true);
+              void onBuildFamily().finally(() => setBuildingFamily(false));
+            }}
+            title="ربط الأبناء بالوالدين من أعمدة اسم الأب واسم الأم واسم الزوج أو الزوجة"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:text-slate-500"
+          >
+            <Users size={14} />
+            {buildingFamily ? 'جارٍ بناء الشجرة...' : 'بناء شجرة العائلة'}
           </button>
           <button
             type="button"

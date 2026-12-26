@@ -63,7 +63,16 @@ export function parseTabularData(rawText: string): ParsedTable {
 }
 
 /** Columns that relatives share; a match on them never means "same person". */
-const SHARED_KINDS = new Set<FieldKind | undefined>(['motherName', 'address', 'birthDate']);
+const SHARED_KINDS = new Set<FieldKind | undefined>([
+  'motherName',
+  'fatherName',
+  'wifeName',
+  'husbandName',
+  'spouseName',
+  'gender',
+  'address',
+  'birthDate',
+]);
 
 /** Strongest first. A name or an unknown column only counts when the user picks it. */
 const KEY_STRENGTH: Array<FieldKind | undefined> = ['nationalId', 'passport', 'code', 'phone', 'email', 'name', undefined];
@@ -199,6 +208,35 @@ export async function previewEntityResolution(
   return previews;
 }
 
+export function entityFromRow(id: string, row: Record<string, string>, record: DynamicRecord, unnamed: string): Entity {
+  const own = pickFields(row);
+  return {
+    core: {
+      id,
+      name: own.name || Object.entries(row).find(([h, v]) => !fieldKind(h) && /\p{L}{2}/u.test(v))?.[1].trim() || unnamed,
+      type: 'person',
+      status: 'active',
+      roleLabel: 'مستورد من قاعدة خارجية',
+      preferredLang: 'auto',
+      createdAt: record.importedAt,
+    },
+    identifiers: {
+      nationalId: own.nationalId,
+      passport: own.passport,
+      phones: own.phone ? [own.phone] : [],
+      address: own.address,
+      birthDate: own.birthDate,
+      motherName: own.motherName,
+      email: own.email,
+    },
+    modeFields: {},
+    dynamicRecords: [record],
+    notes: `تم إنشاء هذا السجل تلقائياً عند استيراد الملف: ${record.sourceName}.`,
+    attachments: [],
+    generation: 2,
+  };
+}
+
 /** Takes over the row objects of the previews: they are not copied. */
 export async function applyDatabaseImport(
   entities: readonly Entity[],
@@ -259,34 +297,7 @@ export async function applyDatabaseImport(
       continue;
     }
 
-    const newEntity: Entity = {
-      core: {
-        id: generateId('ent'),
-        name:
-          own.name ||
-          Object.entries(p.row).find(([h, v]) => !fieldKind(h) && /\p{L}{2}/u.test(v))?.[1].trim() ||
-          `كيان مستورد ${p.rowIndex + 1}`,
-        type: 'person',
-        status: 'active',
-        roleLabel: 'مستورد من قاعدة خارجية',
-        preferredLang: 'auto',
-        createdAt: now,
-      },
-      identifiers: {
-        nationalId: own.nationalId,
-        passport: own.passport,
-        phones: own.phone ? [own.phone] : [],
-        address: own.address,
-        birthDate: own.birthDate,
-        motherName: own.motherName,
-        email: own.email,
-      },
-      modeFields: {},
-      dynamicRecords: [record],
-      notes: `تم إنشاء هذا السجل تلقائياً عند استيراد الملف: ${sourceName}.`,
-      attachments: [],
-      generation: 2,
-    };
+    const newEntity = entityFromRow(generateId('ent'), p.row, record, `كيان مستورد ${p.rowIndex + 1}`);
     next.push(newEntity);
     createdByRow.set(p.rowIndex, newEntity);
     createdCount++;

@@ -19,6 +19,11 @@ export class VaultSession {
     private stored: StoredPieces
   ) {}
 
+  /** Large databases are encrypted with the same key as the workspace. */
+  get dataKey(): CryptoKey {
+    return this.keys.dataKey;
+  }
+
   get hasUnsavedChanges(): boolean {
     return this.pending !== null;
   }
