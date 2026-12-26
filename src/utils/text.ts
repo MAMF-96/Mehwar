@@ -11,7 +11,13 @@ export function normalizeText(input: string): string {
     .replace(/ة/g, 'ه')
     .replace(/ى/g, 'ي')
     .replace(/ؤ/g, 'و')
-    .replace(/ئ/g, 'ي');
+    .replace(/ئ/g, 'ي')
+    .replace(/[٠-٩۰-۹]/g, (d) => String(d.charCodeAt(0) & 15));
+}
+
+/** Strip separators so "010-0112 2489" and "٠١٠٠١١٢٢٤٨٩" compare equal. */
+export function compactValue(input: string): string {
+  return normalizeText(input).replace(/[\s\-_()/\\.+]/g, '');
 }
 
 /**
@@ -92,12 +98,14 @@ export function generateId(prefix: string): string {
  * Optionally parse Egyptian 14-digit National ID for birth date and gender insight.
  */
 export function parseEgyptianNationalId(id?: string): { birthDate?: string; gender?: string } | null {
-  if (!id || !/^[23]\d{13}$/.test(id.trim())) return null;
-  const clean = id.trim();
+  const clean = normalizeText(id || '');
+  if (!/^[23]\d{13}$/.test(clean)) return null;
   const century = clean[0] === '2' ? 1900 : 2000;
   const year = century + Number(clean.slice(1, 3));
   const month = clean.slice(3, 5);
   const day = clean.slice(5, 7);
+  const date = new Date(`${year}-${month}-${day}T00:00:00Z`);
+  if (Number.isNaN(date.getTime()) || date.getUTCDate() !== Number(day)) return null;
   const genderDigit = Number(clean[12]);
   return {
     birthDate: `${year}-${month}-${day}`,

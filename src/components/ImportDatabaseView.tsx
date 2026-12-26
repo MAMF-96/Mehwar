@@ -1,8 +1,14 @@
 import { useState, useMemo, ChangeEvent } from 'react';
 import { Upload, Database, CheckCircle2, FileSpreadsheet } from 'lucide-react';
 import { Entity } from '../types/schema';
-import { parseTabularData, previewEntityResolution, applyDatabaseImport } from '../utils/parser';
-import { normalizeText } from '../utils/text';
+import {
+  parseTabularData,
+  previewEntityResolution,
+  applyDatabaseImport,
+  canBeLinkKey,
+  isDefaultLinkKey,
+} from '../utils/parser';
+import { decodeText } from '../utils/decode';
 
 interface ImportDatabaseViewProps {
   entities: Entity[];
@@ -17,62 +23,48 @@ const SAMPLE_CSV = `الاسم,الرقم القومي,رقم الهاتف,اس�
 export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseViewProps) {
   const [rawText, setRawText] = useState('');
   const [sourceName, setSourceName] = useState('بيان_تحويلات_2026.csv');
-  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  // null = the user has not chosen, use the safe defaults
+  const [selectedKeys, setSelectedKeys] = useState<string[] | null>(null);
   const [doneBanner, setDoneBanner] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
 
   const parsed = useMemo(() => parseTabularData(rawText), [rawText]);
 
-  // Auto-select smart default Link Keys whenever headers change
-  const effectiveLinkKeys = useMemo(() => {
-    if (selectedKeys.length > 0) {
-      return selectedKeys.filter((k) => parsed.headers.includes(k));
-    }
-    return parsed.headers.filter((h) => {
-      const n = normalizeText(h);
-      return (
-        n.includes('الرقم القومي') ||
-        n.includes('هاتف') ||
-        n.includes('موبايل') ||
-        n.includes('phone') ||
-        n.includes('national') ||
-        n.includes('الاسم') ||
-        n.includes('name') ||
-        n.includes('الام') ||
-        n.includes('mother')
-      );
-    });
-  }, [parsed.headers, selectedKeys]);
+  const effectiveLinkKeys = useMemo(
+    () => parsed.headers.filter((h) => (selectedKeys ? selectedKeys.includes(h) : isDefaultLinkKey(h))),
+    [parsed.headers, selectedKeys]
+  );
 
   const previews = useMemo(
     () => previewEntityResolution(parsed.rows, entities, effectiveLinkKeys),
     [parsed.rows, entities, effectiveLinkKeys]
   );
 
-  const matchedCount = previews.filter((p) => p.matchedEntityId).length;
+  const matchedCount = previews.filter((p) => p.matchedEntityId || p.matchedRowIndex !== undefined).length;
   const newCount = previews.length - matchedCount;
 
-  const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    const file = input.files?.[0];
     if (!file) return;
-    setSourceName(file.name);
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setRawText(reader.result);
-        setSelectedKeys([]);
-        setDoneBanner(null);
-      }
-    };
-    reader.readAsText(file, 'utf-8');
+    setDoneBanner(null);
+    try {
+      setRawText(decodeText(await file.arrayBuffer()));
+      setSourceName(file.name);
+      setSelectedKeys(null);
+      setReadError(null);
+    } catch {
+      setReadError(`تعذرت قراءة الملف ${file.name}.`);
+    }
+    input.value = '';
   };
 
   const toggleKey = (header: string) => {
-    const current = selectedKeys.length > 0 ? selectedKeys : effectiveLinkKeys;
-    if (current.includes(header)) {
-      setSelectedKeys(current.filter((h) => h !== header));
-    } else {
-      setSelectedKeys([...current, header]);
-    }
+    setSelectedKeys(
+      effectiveLinkKeys.includes(header)
+        ? effectiveLinkKeys.filter((h) => h !== header)
+        : [...effectiveLinkKeys, header]
+    );
   };
 
   const handleImport = () => {
@@ -86,7 +78,7 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
     onCommitImport(updatedEntities, msg);
     setDoneBanner(msg);
     setRawText('');
-    setSelectedKeys([]);
+    setSelectedKeys(null);
   };
 
   return (
@@ -103,7 +95,7 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
           onClick={() => {
             setSourceName('بيان_تحويلات_2026.csv');
             setRawText(SAMPLE_CSV);
-            setSelectedKeys([]);
+            setSelectedKeys(null);
             setDoneBanner(null);
           }}
           className="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold text-[#0f1f3d] bg-[#f6eedd] border border-[#b48a3e]/40 hover:bg-[#efe2c6] rounded-lg"
@@ -117,6 +109,12 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
         <div className="flex items-center gap-2.5 p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-sm text-emerald-900">
           <CheckCircle2 size={18} className="shrink-0" />
           <span>{doneBanner}</span>
+        </div>
+      )}
+
+      {readError && (
+        <div role="alert" className="p-4 bg-rose-50 border border-rose-200 rounded-xl text-sm text-rose-800">
+          {readError}
         </div>
       )}
 
@@ -173,7 +171,7 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
                 مفاتيح الربط التلقائي ({parsed.headers.length} عمود مكتشف)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                اختر الأعمدة المستخدمة لمطابقة الصفوف مع الكيانات الموجودة مسبقاً. تُفهرس جميع الأعمدة الأخرى تلقائياً داخل البحث الشامل ومحرك الربط التلقائي.
+                الافتراضي: الرقم القومي والجواز والهاتف فقط. لا يُدمج صف مع شخص يختلف عنه في الرقم القومي. اختر الأعمدة المستخدمة لمطابقة الصفوف مع الكيانات الموجودة مسبقاً. تُفهرس جميع الأعمدة الأخرى تلقائياً داخل البحث الشامل ومحرك الربط التلقائي.
               </p>
             </div>
             <div className="text-xs tabular-nums text-slate-700 font-semibold">
@@ -189,8 +187,10 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
                 <button
                   key={header}
                   type="button"
+                  disabled={!canBeLinkKey(header)}
+                  title={canBeLinkKey(header) ? undefined : 'يشترك فيه الأقارب، فلا يصلح لدمج السجلات'}
                   onClick={() => toggleKey(header)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors disabled:opacity-50 ${
                     checked
                       ? 'bg-[#0f1f3d] text-white border-[#0f1f3d]'
                       : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -224,7 +224,11 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
                 {previews.slice(0, 12).map((p) => (
                   <tr key={p.rowIndex}>
                     <td className="px-3 py-2.5">
-                      {p.matchedEntityId ? (
+                      {p.matchedRowIndex !== undefined ? (
+                        <span className="font-semibold text-emerald-800">
+                          مكرر مع الصف {p.matchedRowIndex + 1} من نفس الملف
+                        </span>
+                      ) : p.matchedEntityId ? (
                         <div>
                           <span className="font-bold text-emerald-800">دمج مع: {p.matchedEntityName}</span>
                           <div className="text-[10px] text-slate-500">

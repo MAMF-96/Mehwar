@@ -1,6 +1,9 @@
 import { Entity, RelationEdge, WorkspacePreset } from '../types/schema';
 import { CORE_IDENTIFIER_OPTIONS } from '../data/presets';
-import { normalizeText, generateId } from './text';
+import { normalizeText, compactValue, generateId } from './text';
+
+/** A value shared by more entities than this (a city, a department) says nothing about a link. */
+const MAX_SHARED_ENTITIES = 25;
 
 export interface DiscoveredFieldEntry {
   fieldKey: string;
@@ -97,7 +100,7 @@ function canonicalizeValue(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   // Normalize phone numbers & dense numeric codes by stripping separators
-  const compactDigits = trimmed.replace(/[\s\-_()/\\.+]/g, '');
+  const compactDigits = compactValue(trimmed);
   if (/^\d{5,}$/.test(compactDigits)) {
     return compactDigits;
   }
@@ -229,12 +232,8 @@ export function discoverAllLinks(
   invertedIndex.forEach((bucket, normalizedValue) => {
     if (bucket.length < 2) return;
 
-    // Avoid exploding links if a single generic city/value matches almost everyone (>60% of large DB)
     const uniqueEntityIds = new Set(bucket.map((b) => b.entity.core.id));
-    if (uniqueEntityIds.size < 2) return;
-    if (entities.length >= 12 && uniqueEntityIds.size > Math.max(8, entities.length * 0.6)) {
-      return;
-    }
+    if (uniqueEntityIds.size < 2 || uniqueEntityIds.size > MAX_SHARED_ENTITIES) return;
 
     for (let i = 0; i < bucket.length; i++) {
       for (let j = i + 1; j < bucket.length; j++) {

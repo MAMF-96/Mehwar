@@ -1,52 +1,26 @@
 import { Entity, DynamicRecord } from '../types/schema';
-import { normalizeText, generateId } from './text';
+import { createRecordAssembler, detectDelimiter, parseDelimitedLine, uniqueHeaders } from './delimited';
+import { FieldKind, fieldKind, pickFields } from './fields';
+import { compactValue, normalizeText, generateId } from './text';
 
 export interface ParsedTable {
   headers: string[];
   rows: Array<Record<string, string>>;
 }
 
-function splitDelimitedLine(line: string, delimiter: string): string[] {
-  const result: string[] = [];
-  let current = '';
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === delimiter && !inQuotes) {
-      result.push(current.trim());
-      current = '';
-    } else {
-      current += ch;
-    }
-  }
-  result.push(current.trim());
-  return result;
-}
-
 /**
  * Parse arbitrary JSON, CSV, or pasted TSV tabular text without losing any columns.
  */
 export function parseTabularData(rawText: string): ParsedTable {
-  const cleaned = rawText.replace(/^\uFEFF/, '').trim();
+  const text = rawText.replace(/^\uFEFF/, '');
+  const cleaned = text.trim();
   if (!cleaned) return { headers: [], rows: [] };
 
   // Try JSON first
   if (cleaned.startsWith('[') || cleaned.startsWith('{')) {
     try {
       const parsed = JSON.parse(cleaned);
-      const arr: Array<Record<string, unknown>> = Array.isArray(parsed)
-        ? parsed
-        : parsed && typeof parsed === 'object'
-        ? [parsed]
-        : [];
+      const arr: Array<Record<string, unknown>> = Array.isArray(parsed) ? parsed : [parsed];
       const headerSet = new Set<string>();
       const rows = arr
         .filter((item) => item && typeof item === 'object')
@@ -64,64 +38,56 @@ export function parseTabularData(rawText: string): ParsedTable {
     }
   }
 
-  const lines = cleaned
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+  // Lines are not trimmed: a leading tab is an empty first cell.
+  const lines = text.split(/\r\n|\n|\r/);
+  const delimiter = detectDelimiter(lines.find((l) => l.trim()) ?? '');
+  const records: string[] = [];
+  const assembler = createRecordAssembler(delimiter, (r) => {
+    if (r.trim()) records.push(r);
+  });
+  lines.forEach(assembler.push);
+  assembler.end();
 
-  if (lines.length === 0) return { headers: [], rows: [] };
-
-  // Auto-detect delimiter (tab, semicolon, comma)
-  const first = lines[0];
-  const counts = {
-    '\t': (first.match(/\t/g) || []).length,
-    ';': (first.match(/;/g) || []).length,
-    ',': (first.match(/,/g) || []).length,
-  };
-  let delimiter = ',';
-  if (counts['\t'] >= counts[','] && counts['\t'] >= counts[';'] && counts['\t'] > 0) {
-    delimiter = '\t';
-  } else if (counts[';'] > counts[',']) {
-    delimiter = ';';
-  }
-
-  const headers = splitDelimitedLine(lines[0], delimiter).map((h, i) => h || `عمود_${i + 1}`);
+  const headers = uniqueHeaders(parseDelimitedLine(records[0], delimiter));
   const rows: Array<Record<string, string>> = [];
-
-  for (let i = 1; i < lines.length; i++) {
-    const cells = splitDelimitedLine(lines[i], delimiter);
+  for (const record of records.slice(1)) {
+    const cells = parseDelimitedLine(record, delimiter);
+    if (!cells.some(Boolean)) continue;
     const row: Record<string, string> = {};
-    headers.forEach((h, idx) => {
-      row[h] = cells[idx] ?? '';
-    });
-    if (Object.values(row).some((val) => val !== '')) {
-      rows.push(row);
-    }
+    const width = Math.max(headers.length, cells.length);
+    for (let i = 0; i < width; i++) row[headers[i] ?? `عمود_${i + 1}`] = cells[i] ?? '';
+    rows.push(row);
   }
-
   return { headers, rows };
 }
 
-function getEntityMatchValues(entity: Entity): string[] {
-  const values: string[] = [
-    entity.core.name,
-    entity.core.nameEn || '',
-    entity.identifiers.nationalId || '',
-    entity.identifiers.motherName || '',
-    entity.identifiers.address || '',
-    entity.identifiers.birthDate || '',
-    entity.identifiers.code || '',
-    entity.identifiers.email || '',
-    ...entity.identifiers.phones,
-  ];
-  entity.dynamicRecords.forEach((rec) => {
-    Object.values(rec.fields).forEach((v) => {
-      if (v !== null && v !== undefined && String(v).trim()) {
-        values.push(String(v));
-      }
-    });
-  });
-  return values.map((v) => normalizeText(v)).filter((v) => v.length >= 2);
+/** Columns that relatives share; a match on them never means "same person". */
+const SHARED_KINDS = new Set<FieldKind | undefined>(['motherName', 'address', 'birthDate']);
+
+/** Strongest first. A name or an unknown column only counts when the user picks it. */
+const KEY_STRENGTH: Array<FieldKind | undefined> = ['nationalId', 'passport', 'code', 'phone', 'email', 'name', undefined];
+
+export function canBeLinkKey(header: string): boolean {
+  return !SHARED_KINDS.has(fieldKind(header));
+}
+
+export function isDefaultLinkKey(header: string): boolean {
+  const kind = fieldKind(header);
+  return kind === 'nationalId' || kind === 'passport' || kind === 'phone';
+}
+
+function matchKey(header: string, value: string): string | null {
+  const kind = fieldKind(header);
+  const v = kind === 'name' || kind === undefined ? normalizeText(value).replace(/\s+/g, ' ') : compactValue(value);
+  return v.length < 2 ? null : `${kind ?? normalizeText(header)}|${v}`;
+}
+
+interface MatchTarget {
+  entityId?: string;
+  rowIndex?: number;
+  name: string;
+  nationalId: string;
+  passport: string;
 }
 
 export interface ResolutionPreview {
@@ -129,6 +95,8 @@ export interface ResolutionPreview {
   row: Record<string, string>;
   matchedEntityId?: string;
   matchedEntityName?: string;
+  /** Set when an earlier row of the same file is the same new person. */
+  matchedRowIndex?: number;
   matchedKeys: string[];
 }
 
@@ -137,52 +105,81 @@ export function previewEntityResolution(
   entities: Entity[],
   linkKeys: string[]
 ): ResolutionPreview[] {
-  const indexed = entities.map((e) => ({
-    entity: e,
-    values: new Set(getEntityMatchValues(e)),
-  }));
+  const index = new Map<string, Set<MatchTarget>>();
+  const add = (target: MatchTarget, header: string, value: unknown) => {
+    const key = value === null || value === undefined ? null : matchKey(header, String(value));
+    if (!key) return;
+    const targets = index.get(key);
+    if (targets) targets.add(target);
+    else index.set(key, new Set([target]));
+  };
+
+  entities.forEach((e) => {
+    const target: MatchTarget = {
+      entityId: e.core.id,
+      name: e.core.name,
+      nationalId: compactValue(e.identifiers.nationalId || ''),
+      passport: compactValue(e.identifiers.passport || ''),
+    };
+    add(target, 'name', e.core.name);
+    add(target, 'name', e.core.nameEn);
+    add(target, 'national_id', e.identifiers.nationalId);
+    add(target, 'passport', e.identifiers.passport);
+    add(target, 'code', e.identifiers.code);
+    add(target, 'email', e.identifiers.email);
+    e.identifiers.phones.forEach((p) => add(target, 'phone', p));
+    e.dynamicRecords.forEach((rec) => Object.entries(rec.fields).forEach(([h, v]) => add(target, h, v)));
+  });
+
+  const usableKeys = linkKeys
+    .filter(canBeLinkKey)
+    .sort((a, b) => KEY_STRENGTH.indexOf(fieldKind(a)) - KEY_STRENGTH.indexOf(fieldKind(b)));
 
   return rows.map((row, rowIndex) => {
-    let matchedEntity: Entity | undefined;
+    const own = pickFields(row);
+    const nationalId = compactValue(own.nationalId || '');
+    const passport = compactValue(own.passport || '');
     const matchedKeys: string[] = [];
+    let matched: MatchTarget | undefined;
 
-    for (const key of linkKeys) {
-      const rawVal = row[key];
-      const normVal = normalizeText(rawVal || '');
-      if (normVal.length < 2) continue;
-
-      if (!matchedEntity) {
-        const hit = indexed.find((item) => item.values.has(normVal));
-        if (hit) {
-          matchedEntity = hit.entity;
-          matchedKeys.push(key);
-        }
-      } else {
-        const item = indexed.find((i) => i.entity.core.id === matchedEntity!.core.id);
-        if (item && item.values.has(normVal)) {
-          matchedKeys.push(key);
-        }
+    for (const header of usableKeys) {
+      const key = matchKey(header, row[header] || '');
+      const targets = key ? index.get(key) : undefined;
+      if (!targets) continue;
+      if (matched) {
+        if (targets.has(matched)) matchedKeys.push(header);
+        continue;
       }
+      const kind = fieldKind(header);
+      const candidates = [...targets].filter((t) => {
+        if (nationalId && t.nationalId && nationalId !== t.nationalId) return false;
+        if (passport && t.passport && passport !== t.passport) return false;
+        // Families share a phone: with a different name and no equal ID it is another person.
+        const sharesId = Boolean(nationalId && nationalId === t.nationalId);
+        const shareable = kind === 'phone' || kind === 'email';
+        return !(shareable && !sharesId && own.name && normalizeText(own.name) !== normalizeText(t.name));
+      });
+      // Two possible people is a question for the user, not a merge.
+      if (candidates.length === 1) {
+        matched = candidates[0];
+        matchedKeys.push(header);
+      }
+    }
+
+    if (!matched) {
+      const target: MatchTarget = { rowIndex, name: own.name || '', nationalId, passport };
+      Object.entries(row).forEach(([h, v]) => add(target, h, v));
     }
 
     return {
       rowIndex,
       row,
-      matchedEntityId: matchedEntity?.core.id,
-      matchedEntityName: matchedEntity?.core.name,
+      matchedEntityId: matched?.entityId,
+      matchedEntityName: matched?.name,
+      matchedRowIndex: matched?.rowIndex,
       matchedKeys,
     };
   });
-}
-
-function pickField(row: Record<string, string>, patterns: string[]): string | undefined {
-  for (const [k, v] of Object.entries(row)) {
-    const nk = normalizeText(k);
-    if (patterns.some((p) => nk.includes(normalizeText(p))) && v.trim()) {
-      return v.trim();
-    }
-  }
-  return undefined;
 }
 
 export function applyDatabaseImport(
@@ -196,11 +193,14 @@ export function applyDatabaseImport(
     identifiers: { ...e.identifiers, phones: [...e.identifiers.phones] },
     dynamicRecords: [...e.dynamicRecords],
   }));
+  const byId = new Map(next.map((e) => [e.core.id, e]));
+  const createdByRow = new Map<number, Entity>();
 
   let mergedCount = 0;
   let createdCount = 0;
 
-  previews.forEach((p, idx) => {
+  previews.forEach((p) => {
+    const own = pickFields(p.row);
     const record: DynamicRecord = {
       id: generateId('dyn'),
       sourceName: sourceName.trim() || 'بيانات_مستوردة',
@@ -209,39 +209,37 @@ export function applyDatabaseImport(
       fields: { ...p.row }, // Keep EVERY single column without discarding anything
     };
 
-    if (p.matchedEntityId) {
-      const target = next.find((e) => e.core.id === p.matchedEntityId);
-      if (target) {
-        target.dynamicRecords.unshift(record);
-        // Enrich missing core identifiers gently without overwriting existing values
-        const phone = pickField(p.row, ['هاتف', 'موبايل', 'phone', 'mobile', 'تليفون']);
-        if (phone && !target.identifiers.phones.includes(phone)) {
-          target.identifiers.phones.push(phone);
-        }
-        if (!target.identifiers.nationalId) {
-          target.identifiers.nationalId = pickField(p.row, ['الرقم القومي', 'national', 'id_number', 'هويه']);
-        }
-        if (!target.identifiers.motherName) {
-          target.identifiers.motherName = pickField(p.row, ['اسم الام', 'الام', 'mother']);
-        }
-        if (!target.identifiers.address) {
-          target.identifiers.address = pickField(p.row, ['العنوان', 'address', 'السكن']);
-        }
-        mergedCount++;
-        return;
+    const target =
+      p.matchedEntityId !== undefined
+        ? byId.get(p.matchedEntityId)
+        : p.matchedRowIndex !== undefined
+        ? createdByRow.get(p.matchedRowIndex)
+        : undefined;
+
+    if (target) {
+      target.dynamicRecords.unshift(record);
+      // Enrich missing core identifiers gently without overwriting existing values
+      const ids = target.identifiers;
+      if (own.phone && !ids.phones.some((x) => compactValue(x) === compactValue(own.phone!))) {
+        ids.phones.push(own.phone);
       }
+      ids.nationalId ||= own.nationalId;
+      ids.passport ||= own.passport;
+      ids.motherName ||= own.motherName;
+      ids.address ||= own.address;
+      ids.birthDate ||= own.birthDate;
+      ids.email ||= own.email;
+      mergedCount++;
+      return;
     }
 
-    // Create new entity
-    const inferredName =
-      pickField(p.row, ['الاسم', 'name', 'الشخص', 'الموكل', 'full name']) ||
-      Object.values(p.row).find((v) => v.trim().length > 1) ||
-      `كيان مستورد ${idx + 1}`;
-    const phone = pickField(p.row, ['هاتف', 'موبايل', 'phone', 'mobile', 'تليفون']);
     const newEntity: Entity = {
       core: {
         id: generateId('ent'),
-        name: inferredName,
+        name:
+          own.name ||
+          Object.entries(p.row).find(([h, v]) => !fieldKind(h) && /\p{L}{2}/u.test(v))?.[1].trim() ||
+          `كيان مستورد ${p.rowIndex + 1}`,
         type: 'person',
         status: 'active',
         roleLabel: 'مستورد من قاعدة خارجية',
@@ -249,22 +247,22 @@ export function applyDatabaseImport(
         createdAt: now,
       },
       identifiers: {
-        nationalId: pickField(p.row, ['الرقم القومي', 'national', 'id_number', 'هويه']),
-        phones: phone ? [phone] : [],
-        address: pickField(p.row, ['العنوان', 'address', 'السكن']),
-        birthDate: pickField(p.row, ['تاريخ الميلاد', 'birth', 'الميلاد']),
-        motherName: pickField(p.row, ['اسم الام', 'الام', 'mother']),
-        email: pickField(p.row, ['بريد', 'email', 'ايميل']),
+        nationalId: own.nationalId,
+        passport: own.passport,
+        phones: own.phone ? [own.phone] : [],
+        address: own.address,
+        birthDate: own.birthDate,
+        motherName: own.motherName,
+        email: own.email,
       },
       modeFields: {},
       dynamicRecords: [record],
       notes: `تم إنشاء هذا السجل تلقائياً عند استيراد الملف: ${sourceName}.`,
       attachments: [],
-      graphPos: { x: 260 + (idx % 4) * 220, y: 180 + Math.floor(idx / 4) * 200 },
-      treePos: { x: 220 + (idx % 4) * 240, y: 740 + Math.floor(idx / 4) * 190 },
       generation: 2,
     };
     next.push(newEntity);
+    createdByRow.set(p.rowIndex, newEntity);
     createdCount++;
   });
 
