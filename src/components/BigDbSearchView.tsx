@@ -40,10 +40,12 @@ import {
 import {
   FILE_INPUT_ACCEPT,
   getFormatInfo,
-  isBinaryDbFormat,
-  searchBinaryDatabaseFile,
 } from '../utils/bigDbFormats';
-import { highlightQuery, normalizeText, generateId } from '../utils/text';
+import { csvCell } from '../utils/csv';
+import { fieldKind } from '../utils/fields';
+import { canBeLinkKey, previewEntityResolution } from '../utils/parser';
+import { SearchProgress, startSearch } from '../utils/searchRunner';
+import { highlightQuery, normalizeText } from '../utils/text';
 
 interface BigDbSearchViewProps {
   entities: Entity[];
@@ -52,34 +54,6 @@ interface BigDbSearchViewProps {
   onJumpToEntity: (entityId: string) => void;
   onNotify: (msg: string) => void;
 }
-
-interface SearchProgressState {
-  running: boolean;
-  filesTotal: number;
-  filesDone: number;
-  bytesRead: number;
-  bytesTotal: number;
-  rowsScanned: number;
-  hitsTotal: number;
-  elapsedMs: number;
-  skippedCount: number;
-  errorCount: number;
-  cancelled: boolean;
-}
-
-const INITIAL_PROGRESS: SearchProgressState = {
-  running: false,
-  filesTotal: 0,
-  filesDone: 0,
-  bytesRead: 0,
-  bytesTotal: 0,
-  rowsScanned: 0,
-  hitsTotal: 0,
-  elapsedMs: 0,
-  skippedCount: 0,
-  errorCount: 0,
-  cancelled: false,
-};
 
 function HighlightText({ text, query }: { text: string; query: string }) {
   const parts = highlightQuery(text, query);
@@ -101,8 +75,9 @@ function HighlightText({ text, query }: { text: string; query: string }) {
   );
 }
 
-function compactId(v: string): string {
-  return (v || '').replace(/[\s\-_()/\\.+]/g, '').toLowerCase();
+/** Shown instead of a long list of file names */
+function listNames(names: string[]): string {
+  return names.slice(0, 5).join('، ') + (names.length > 5 ? ` … (${names.length})` : '');
 }
 
 export function BigDbSearchView({
@@ -127,7 +102,7 @@ export function BigDbSearchView({
   const [globalHitCap, setGlobalHitCap] = useState(1000);
 
   // Results & progress
-  const [progress, setProgress] = useState<SearchProgressState>(INITIAL_PROGRESS);
+  const [progress, setProgress] = useState<SearchProgress | null>(null);
   const [hits, setHits] = useState<BigSearchHit[]>([]);
   const [expandedHitId, setExpandedHitId] = useState<string | null>(null);
   const [hitsDisplayLimit, setHitsDisplayLimit] = useState(120);
@@ -135,9 +110,7 @@ export function BigDbSearchView({
 
   // In-memory session File objects (for <input type="file"> / demo instant re-search)
   const sessionFilesRef = useRef<Map<string, File>>(new Map());
-  const workersRef = useRef<Worker[]>([]);
-  const cancelFlagRef = useRef(false);
-  const activeJobIdRef = useRef('');
+  const stopSearchRef = useRef<(() => void) | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
 
@@ -152,48 +125,21 @@ export function BigDbSearchView({
     });
     return () => {
       alive = false;
-      workersRef.current.forEach((w) => w.terminate());
-      workersRef.current = [];
+      stopSearchRef.current?.();
     };
   }, []);
 
-  // Pre-index existing entities for O(1) instant hit-to-entity matching
-  const entityLookup = useMemo(() => {
-    const byCompact = new Map<string, Entity>();
-    const byName = new Map<string, Entity>();
-    entities.forEach((e) => {
-      if (e.identifiers.nationalId) {
-        byCompact.set(compactId(e.identifiers.nationalId), e);
-      }
-      if (e.identifiers.passport) {
-        byCompact.set(compactId(e.identifiers.passport), e);
-      }
-      if (e.identifiers.code) {
-        byCompact.set(compactId(e.identifiers.code), e);
-      }
-      e.identifiers.phones.forEach((p) => {
-        const c = compactId(p);
-        if (c.length >= 7) byCompact.set(c, e);
-      });
-      if (e.core.name) byName.set(normalizeText(e.core.name), e);
-      if (e.core.nameEn) byName.set(normalizeText(e.core.nameEn), e);
-    });
-    return { byCompact, byName };
-  }, [entities]);
+  const visibleHits = useMemo(() => hits.slice(0, hitsDisplayLimit), [hits, hitsDisplayLimit]);
 
-  const findMatchingEntity = (hit: BigSearchHit): Entity | null => {
-    for (const val of Object.values(hit.fields)) {
-      const c = compactId(val);
-      if (c.length >= 6 && entityLookup.byCompact.has(c)) {
-        return entityLookup.byCompact.get(c)!;
-      }
-      const n = normalizeText(val);
-      if (n.length >= 4 && entityLookup.byName.has(n)) {
-        return entityLookup.byName.get(n)!;
-      }
-    }
-    return null;
-  };
+  /** Same matching rules as the importer, so a mother's name never points at the mother's file. */
+  const matchedEntities = useMemo(() => {
+    const rows = visibleHits.map((h) => h.fields);
+    const keys = [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((h) => fieldKind(h) && canBeLinkKey(h));
+    const byId = new Map(entities.map((e) => [e.core.id, e]));
+    return previewEntityResolution(rows, entities, keys).map((p) =>
+      p.matchedEntityId ? byId.get(p.matchedEntityId) : undefined
+    );
+  }, [visibleHits, entities]);
 
   const totalSizeBytes = useMemo(
     () => catalog.reduce((sum, f) => sum + f.sizeBytes, 0),
@@ -289,32 +235,19 @@ export function BigDbSearchView({
   };
 
   const handleClearCatalog = async () => {
-    if (progress.running) handleStopSearch();
+    stopSearchRef.current?.();
     sessionFilesRef.current.clear();
     await clearAllCatalogEntries();
     setCatalog([]);
     setSelectedIds(new Set());
     setHits([]);
-    setProgress(INITIAL_PROGRESS);
+    setProgress(null);
     onNotify('تم تفريغ قائمة قواعد البيانات.');
   };
 
-  const handleStopSearch = () => {
-    cancelFlagRef.current = true;
-    const jobId = activeJobIdRef.current;
-    workersRef.current.forEach((w) => {
-      try {
-        w.postMessage({ type: 'cancel', jobId });
-        w.terminate();
-      } catch {
-        // ignore
-      }
-    });
-    workersRef.current = [];
-    setProgress((prev) => ({ ...prev, running: false, cancelled: true }));
-  };
+  const handleStopSearch = () => stopSearchRef.current?.();
 
-  const handleStartSearch = async () => {
+  const handleStartSearch = () => {
     const cleanQuery = query.trim();
     if (!cleanQuery) {
       onNotify('أدخل كلمة البحث أو رقم الهاتف أو الرقم القومي أولاً.');
@@ -327,192 +260,22 @@ export function BigDbSearchView({
       return;
     }
 
-    // Stop any previous run
-    handleStopSearch();
-    cancelFlagRef.current = false;
-
-    const jobId = generateId('bigjob');
-    activeJobIdRef.current = jobId;
-    const startedAt = performance.now();
-    const totalBytes = targets.reduce((s, f) => s + f.sizeBytes, 0);
-
-    setHits([]);
+    stopSearchRef.current?.();
     setExpandedHitId(null);
     setHitsDisplayLimit(120);
-    setProgress({
-      running: true,
-      filesTotal: targets.length,
-      filesDone: 0,
-      bytesRead: 0,
-      bytesTotal: totalBytes,
-      rowsScanned: 0,
-      hitsTotal: 0,
-      elapsedMs: 0,
-      skippedCount: 0,
-      errorCount: 0,
-      cancelled: false,
-    });
-
-    // Spawn Web Worker pool (runs chunked streaming off the main UI thread!)
-    const poolSize = Math.max(1, Math.min(workerCount, targets.length));
-    const workers: Worker[] = Array.from({ length: poolSize }, () =>
-      new Worker(new URL('../workers/bigSearch.worker.ts', import.meta.url), {
-        type: 'module',
-      })
-    );
-    workersRef.current = workers;
-
-    let queueIdx = 0;
-    let totalHitsCollected = 0;
-    let accumulatedRows = 0;
-    let accumulatedBytes = 0;
-    let filesCompleted = 0;
-    let skipped = 0;
-    let errors = 0;
-
-    // Throttled UI state flusher keeps React fast at 60fps even with millions of rows/sec
-    let pendingHits: BigSearchHit[] = [];
-    const flushTimer = window.setInterval(() => {
-      if (pendingHits.length > 0) {
-        const chunk = pendingHits;
-        pendingHits = [];
-        setHits((prev) => {
-          if (prev.length >= globalHitCap) return prev;
-          return prev.concat(chunk.slice(0, globalHitCap - prev.length));
-        });
-      }
-      setProgress({
-        running: true,
-        filesTotal: targets.length,
-        filesDone: filesCompleted,
-        bytesRead: accumulatedBytes,
-        bytesTotal: totalBytes,
-        rowsScanned: accumulatedRows,
-        hitsTotal: totalHitsCollected,
-        elapsedMs: performance.now() - startedAt,
-        skippedCount: skipped,
-        errorCount: errors,
-        cancelled: cancelFlagRef.current,
-      });
-    }, 100);
-
-    const runNextOnWorker = async (worker: Worker): Promise<void> => {
-      while (!cancelFlagRef.current && totalHitsCollected < globalHitCap) {
-        const myIdx = queueIdx++;
-        if (myIdx >= targets.length) break;
-
-        const meta = targets[myIdx];
+    stopSearchRef.current = startSearch(
+      targets,
+      { query: cleanQuery, mode: queryMode, columnFilter: columnFilter.trim(), workerCount, maxHitsPerFile, globalHitCap },
+      async (meta) => {
         const file = await resolveFileForSearch(meta, sessionFilesRef.current);
-        if (!file) {
-          skipped++;
-          filesCompleted++;
-          accumulatedBytes += meta.sizeBytes;
-          continue;
-        }
-        // Cache resolved File object in session map for instant repeat searches
-        sessionFilesRef.current.set(meta.id, file);
-
-        const remainingCap = Math.max(1, Math.min(maxHitsPerFile, globalHitCap - totalHitsCollected));
-
-        // Route binary databases (Excel, SQLite, Access) to in-browser format engines
-        if (isBinaryDbFormat(meta.name)) {
-          const res = await searchBinaryDatabaseFile({
-            fileId: meta.id,
-            fileName: meta.name,
-            relativePath: meta.relativePath,
-            file,
-            query: cleanQuery,
-            mode: queryMode,
-            columnFilter: columnFilter.trim() || undefined,
-            maxHits: remainingCap,
-            isCancelled: () => cancelFlagRef.current,
-          });
-          accumulatedBytes += meta.sizeBytes;
-          accumulatedRows += res.rowsScanned;
-          if (res.error) {
-            errors++;
-          }
-          if (res.hits.length > 0) {
-            const allowed = Math.max(0, globalHitCap - totalHitsCollected);
-            const slice = res.hits.slice(0, allowed);
-            totalHitsCollected += slice.length;
-            pendingHits.push(...slice);
-          }
-          filesCompleted++;
-          continue;
-        }
-
-        await new Promise<void>((resolve) => {
-          const onMsg = (ev: MessageEvent) => {
-            const msg = ev.data;
-            if (!msg || msg.jobId !== jobId || msg.fileId !== meta.id) return;
-            if (msg.type === 'progress') {
-              accumulatedBytes += msg.deltaBytes || 0;
-              accumulatedRows += msg.deltaRows || 0;
-            } else if (msg.type === 'hits') {
-              const incoming: BigSearchHit[] = msg.hits || [];
-              const allowed = Math.max(0, globalHitCap - totalHitsCollected);
-              const slice = incoming.slice(0, allowed);
-              totalHitsCollected += slice.length;
-              pendingHits.push(...slice);
-              if (totalHitsCollected >= globalHitCap) {
-                worker.postMessage({ type: 'cancel', jobId });
-              }
-            } else if (msg.type === 'file_done') {
-              filesCompleted++;
-              worker.removeEventListener('message', onMsg);
-              resolve();
-            } else if (msg.type === 'file_error') {
-              errors++;
-              filesCompleted++;
-              worker.removeEventListener('message', onMsg);
-              resolve();
-            }
-          };
-          worker.addEventListener('message', onMsg);
-          worker.postMessage({
-            type: 'search',
-            jobId,
-            fileId: meta.id,
-            fileName: meta.name,
-            relativePath: meta.relativePath,
-            file,
-            query: cleanQuery,
-            mode: queryMode,
-            columnFilter: columnFilter.trim() || undefined,
-            maxHits: remainingCap,
-          });
-        });
+        if (file) sessionFilesRef.current.set(meta.id, file);
+        return file;
+      },
+      (nextProgress, nextHits) => {
+        setProgress(nextProgress);
+        setHits(nextHits);
       }
-    };
-
-    try {
-      await Promise.all(workers.map((w) => runNextOnWorker(w)));
-    } finally {
-      window.clearInterval(flushTimer);
-      workers.forEach((w) => w.terminate());
-      workersRef.current = [];
-      if (pendingHits.length > 0) {
-        const finalChunk = pendingHits;
-        setHits((prev) => {
-          if (prev.length >= globalHitCap) return prev;
-          return prev.concat(finalChunk.slice(0, globalHitCap - prev.length));
-        });
-      }
-      setProgress({
-        running: false,
-        filesTotal: targets.length,
-        filesDone: filesCompleted,
-        bytesRead: accumulatedBytes,
-        bytesTotal: totalBytes,
-        rowsScanned: accumulatedRows,
-        hitsTotal: totalHitsCollected,
-        elapsedMs: performance.now() - startedAt,
-        skippedCount: skipped,
-        errorCount: errors,
-        cancelled: cancelFlagRef.current,
-      });
-    }
+    );
   };
 
   const handleExportResultsCsv = () => {
@@ -520,11 +283,10 @@ export function BigDbSearchView({
     const allCols = new Set<string>();
     hits.forEach((h) => Object.keys(h.fields).forEach((k) => allCols.add(k)));
     const cols = Array.from(allCols);
-    const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const header = ['الملف', 'الجدول / الورقة', 'المسار', 'رقم الصف', 'العمود المطابق', ...cols].map(esc).join(',');
+    const header = ['الملف', 'الجدول / الورقة', 'المسار', 'رقم الصف', 'العمود المطابق', ...cols].map(csvCell).join(',');
     const rows = hits.map((h) =>
       [h.fileName, h.subSource || '', h.relativePath, String(h.rowNumber), h.matchedColumn, ...cols.map((c) => h.fields[c] || '')]
-        .map(esc)
+        .map(csvCell)
         .join(',')
     );
     const bom = '\uFEFF';
@@ -551,18 +313,17 @@ export function BigDbSearchView({
     });
   };
 
-  const pct =
-    progress.bytesTotal > 0
-      ? Math.min(100, Math.round((progress.bytesRead / progress.bytesTotal) * 100))
-      : progress.filesTotal > 0
-      ? Math.min(100, Math.round((progress.filesDone / progress.filesTotal) * 100))
-      : 0;
+  const running = progress?.running ?? false;
+  const pct = !progress
+    ? 0
+    : progress.bytesTotal > 0
+    ? Math.min(100, Math.round((progress.bytesRead / progress.bytesTotal) * 100))
+    : Math.round((progress.filesDone / progress.filesTotal) * 100);
 
   const rowsPerSec =
-    progress.elapsedMs > 50 ? Math.round((progress.rowsScanned / progress.elapsedMs) * 1000) : 0;
+    progress && progress.elapsedMs > 50 ? Math.round((progress.rowsScanned / progress.elapsedMs) * 1000) : 0;
 
   const visibleCatalog = filteredCatalog.slice(0, catalogPageLimit);
-  const visibleHits = hits.slice(0, hitsDisplayLimit);
 
   return (
     <div className="space-y-6">
@@ -635,7 +396,7 @@ export function BigDbSearchView({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !progress.running) handleStartSearch();
+                if (e.key === 'Enter' && !running) handleStartSearch();
               }}
               placeholder="ابحث بالاسم، الرقم القومي، رقم الهاتف (مثال: 01119044521 أو سعاد حسن)..."
               className="w-full h-11 ps-10 pe-4 rounded-xl border border-slate-300 text-sm focus:border-[#b48a3e]"
@@ -650,7 +411,7 @@ export function BigDbSearchView({
             className="h-11 px-3.5 rounded-xl border border-slate-300 text-sm lg:w-52"
           />
 
-          {progress.running ? (
+          {running ? (
             <button
               type="button"
               onClick={handleStopSearch}
@@ -737,7 +498,7 @@ export function BigDbSearchView({
       </div>
 
       {/* Live Streaming Progress Panel */}
-      {(progress.running || progress.filesTotal > 0) && (
+      {progress && (
         <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-bold text-[#0f1f3d] flex items-center gap-2">
@@ -784,19 +545,26 @@ export function BigDbSearchView({
             <div className="bg-[#f6eedd]/60 rounded-lg p-3">
               <div className="text-[#7c5819]">التطابقات المكتشفة</div>
               <div className="text-base font-bold font-mono tabular-nums text-[#7c5819] mt-0.5">
-                {progress.hitsTotal.toLocaleString('en-US')}
+                {hits.length.toLocaleString('en-US')}
               </div>
             </div>
           </div>
 
-          {(progress.skippedCount > 0 || progress.errorCount > 0) && (
-            <div className="flex items-center gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-              <AlertCircle size={14} className="shrink-0" />
-              <span>
-                {progress.skippedCount > 0 &&
-                  `تم تخطي ${progress.skippedCount} ملف يحتاج إعادة تحديد المجلد (بسبب صلاحية المتصفح للجلسة). `}
-                {progress.errorCount > 0 && `حدث خطأ في قراءة ${progress.errorCount} ملف.`}
-              </span>
+          {(progress.hitCapReached || progress.truncated.length + progress.skipped.length + progress.failed.length > 0) && (
+            <div role="alert" className="flex items-start gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              <AlertCircle size={14} className="shrink-0 mt-0.5" />
+              <div className="space-y-1 min-w-0 break-words">
+                {progress.hitCapReached && (
+                  <p>توقف البحث عند الحد الإجمالي ({globalHitCap.toLocaleString('en-US')} نتيجة) ولم تُفحص بقية الملفات. ارفع الحد أو ضيّق عبارة البحث.</p>
+                )}
+                {progress.truncated.length > 0 && (
+                  <p>نتائج أكثر من الحد المسموح لكل ملف في: {listNames(progress.truncated)}</p>
+                )}
+                {progress.skipped.length > 0 && (
+                  <p>لم تُفحص هذه الملفات، أعد ربطها لأن المتصفح فقد صلاحية قراءتها: {listNames(progress.skipped)}</p>
+                )}
+                {progress.failed.length > 0 && <p>تعذرت قراءة: {listNames(progress.failed)}</p>}
+              </div>
             </div>
           )}
         </div>
@@ -968,14 +736,14 @@ export function BigDbSearchView({
 
         {hits.length === 0 ? (
           <div className="py-12 text-center text-sm text-slate-500">
-            {progress.running
+            {running
               ? 'جارٍ قراءة الملفات والبحث عن أول تطابق...'
               : 'أدخل عبارة البحث واضغط «بحث» لعرض النتائج المتدفقة من جميع القواعد.'}
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {visibleHits.map((hit) => {
-              const matchedEntity = findMatchingEntity(hit);
+            {visibleHits.map((hit, hitIndex) => {
+              const matchedEntity = matchedEntities[hitIndex];
               const expanded = expandedHitId === hit.id;
               const fieldEntries = Object.entries(hit.fields);
               return (

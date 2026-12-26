@@ -18,7 +18,7 @@ export function createTextDecoder(): { decode: (bytes: Uint8Array, last: boolean
         settled = true;
         const sample = new TextDecoder('utf-8').decode(bytes, { stream: true });
         const broken = sample.match(/\uFFFD/g)?.length ?? 0;
-        const nonAscii = sample.match(/[^\x00-\x7F]/g)?.length ?? 0;
+        const nonAscii = sample.match(/[\u0080-\uFFFF]/g)?.length ?? 0;
         // One damaged byte in a UTF-8 file is normal; mostly damaged means it was never UTF-8.
         if (broken > nonAscii * 0.1) decoder = new TextDecoder('windows-1256');
       }

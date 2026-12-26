@@ -1,5 +1,4 @@
-import { BigSearchHit, BigSearchQueryMode } from '../types/schema';
-import { normalizeText } from './text';
+import { uniqueHeaders } from './delimited';
 
 export type DbFormatCategory = 'text' | 'sql_dump' | 'xml' | 'excel' | 'sqlite' | 'access';
 
@@ -66,45 +65,6 @@ export function isSupportedDbFile(name: string): boolean {
   return SUPPORTED_EXTENSIONS.has(getFileExt(name));
 }
 
-function compactDigits(input: string): string {
-  return (input || '').replace(/[\s\-_()/\\.+]/g, '').toLowerCase();
-}
-
-function prepareTerms(query: string, mode: BigSearchQueryMode): string[] {
-  const trimmed = query.trim();
-  if (!trimmed) return [];
-  if (mode === 'exact') return [normalizeText(trimmed)];
-  if (mode === 'compact') {
-    const c = compactDigits(trimmed);
-    return c ? [c] : [];
-  }
-  const parts = trimmed
-    .split(/\s+(?:OR|or|أو)\s+|\s+/)
-    .map((p) => normalizeText(p.trim()))
-    .filter(Boolean);
-  return parts.length > 0 ? parts : [normalizeText(trimmed)];
-}
-
-function matchesTerms(text: string, terms: string[], mode: BigSearchQueryMode): boolean {
-  if (terms.length === 0) return false;
-  if (mode === 'compact') return compactDigits(text).includes(terms[0]);
-  const hay = normalizeText(text);
-  if (mode === 'exact') return hay.includes(terms[0]);
-  if (mode === 'all') return terms.every((t) => hay.includes(t));
-  return terms.some((t) => hay.includes(t));
-}
-
-function findMatchedColumn(
-  fields: Record<string, string>,
-  terms: string[],
-  mode: BigSearchQueryMode
-): string {
-  for (const [k, v] of Object.entries(fields)) {
-    if (matchesTerms(v, terms, mode)) return k;
-  }
-  return Object.keys(fields)[0] || 'القيمة';
-}
-
 let sqlJsPromise: Promise<typeof import('sql.js').default extends (...args: never[]) => Promise<infer R> ? R : never> | null = null;
 
 async function getSqlJs() {
@@ -118,6 +78,8 @@ async function getSqlJs() {
         locateFile: () => wasmUrl,
       });
     })();
+    // A failed load must not be remembered, or SQLite stays broken until a restart.
+    sqlJsPromise.catch(() => (sqlJsPromise = null));
   }
   return sqlJsPromise;
 }
@@ -276,173 +238,87 @@ export async function createDemoExcelFile(): Promise<{ blob: Blob; file: File }>
   return { blob, file };
 }
 
-export interface BinarySearchOptions {
-  fileId: string;
-  fileName: string;
-  relativePath: string;
-  file: File;
-  query: string;
-  mode: BigSearchQueryMode;
-  columnFilter?: string;
-  maxHits: number;
-  isCancelled: () => boolean;
+/** Date cells hold a calendar date without a time zone, so read them in UTC. */
+function formatCell(value: unknown): string {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return '';
+    const iso = value.toISOString();
+    return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso.slice(0, 16).replace('T', ' ');
+  }
+  return value === null || value === undefined ? '' : String(value).trim();
 }
 
-export async function searchBinaryDatabaseFile(
-  opts: BinarySearchOptions
-): Promise<{ hits: BigSearchHit[]; rowsScanned: number; error?: string }> {
-  const { fileId, fileName, relativePath, file, query, mode, columnFilter, maxHits, isCancelled } = opts;
-  const terms = prepareTerms(query, mode);
-  if (terms.length === 0) return { hits: [], rowsScanned: 0 };
+/** Return false to stop reading the file. */
+export type BinaryRowHandler = (
+  fields: Record<string, string>,
+  subSource: string,
+  rowNumber: number
+) => boolean;
 
-  const format = getFormatInfo(fileName);
-  const normColFilter = columnFilter ? normalizeText(columnFilter.trim()) : '';
-  const hits: BigSearchHit[] = [];
-  let rowsScanned = 0;
+/**
+ * Read every row of an Excel, SQLite or Access file.
+ * shortcut: loads the whole file in memory, use a paged reader when files above ~1 GB matter.
+ */
+export async function readBinaryDatabase(file: File, onRow: BinaryRowHandler): Promise<void> {
+  const { category } = getFormatInfo(file.name);
 
-  const checkRow = (fields: Record<string, string>, subSource: string, rowNum: number) => {
-    rowsScanned++;
-    if (hits.length >= maxHits) return;
-
-    const joined = Object.values(fields).join(' ');
-    if (!matchesTerms(joined, terms, mode)) return;
-
-    if (normColFilter) {
-      const targetCols = Object.entries(fields).filter(([col]) =>
-        normalizeText(col).includes(normColFilter)
-      );
-      if (targetCols.length === 0) return;
-      if (!targetCols.some(([, val]) => matchesTerms(val, terms, mode))) return;
+  if (category === 'excel') {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true, UTC: true });
+    for (const sheetName of wb.SheetNames) {
+      const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[sheetName], {
+        header: 1,
+        defval: '',
+        blankrows: false,
+        UTC: true,
+      });
+      if (rows.length === 0) continue;
+      const headers = uniqueHeaders(rows[0].map(formatCell));
+      for (let r = 1; r < rows.length; r++) {
+        const fields: Record<string, string> = {};
+        const width = Math.max(headers.length, rows[r].length);
+        for (let c = 0; c < width; c++) fields[headers[c] ?? `عمود_${c + 1}`] = formatCell(rows[r][c]);
+        if (!onRow(fields, `ورقة: ${sheetName}`, r + 1)) return;
+      }
     }
+    return;
+  }
 
-    const matchedColumn = findMatchedColumn(fields, terms, mode);
-    const previewRaw = Object.entries(fields)
-      .slice(0, 8)
-      .map(([k, v]) => `${k}: ${v}`)
-      .join(' | ');
-    hits.push({
-      id: `${fileId}-${subSource}-${rowNum}`,
-      fileId,
-      fileName,
-      relativePath,
-      subSource,
-      rowNumber: rowNum,
-      matchedColumn,
-      rawLine: previewRaw.length > 600 ? `${previewRaw.slice(0, 600)}…` : previewRaw,
-      fields,
-    });
-  };
-
-  try {
-    if (format.category === 'excel') {
-      const XLSX = await import('xlsx');
-      const buf = await file.arrayBuffer();
-      if (isCancelled()) return { hits, rowsScanned };
-      const wb = XLSX.read(buf, { type: 'array', cellDates: true });
-
-      for (const sheetName of wb.SheetNames) {
-        if (isCancelled() || hits.length >= maxHits) break;
-        const sheet = wb.Sheets[sheetName];
-        if (!sheet) continue;
-        const rows2d = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-          header: 1,
-          defval: '',
-          blankrows: false,
-        });
-        if (rows2d.length === 0) continue;
-
-        const headerRow = (rows2d[0] as unknown[]).map((h, i) =>
-          String(h ?? '').trim() || `عمود_${i + 1}`
-        );
-        for (let r = 1; r < rows2d.length; r++) {
-          if (isCancelled() || hits.length >= maxHits) break;
-          const rowArr = rows2d[r] as unknown[];
-          const fields: Record<string, string> = {};
-          const maxLen = Math.max(headerRow.length, rowArr.length);
-          for (let c = 0; c < maxLen; c++) {
-            const val = rowArr[c];
-            fields[headerRow[c] || `عمود_${c + 1}`] =
-              val instanceof Date ? val.toISOString().slice(0, 10) : String(val ?? '').trim();
+  if (category === 'sqlite') {
+    const SQL = await getSqlJs();
+    const db = new SQL.Database(new Uint8Array(await file.arrayBuffer()));
+    try {
+      const tables = db.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'");
+      for (const [name] of tables[0]?.values ?? []) {
+        const tableName = String(name);
+        const stmt = db.prepare(`SELECT * FROM "${tableName.replace(/"/g, '""')}"`);
+        try {
+          for (let r = 1; stmt.step(); r++) {
+            const fields = Object.fromEntries(
+              Object.entries(stmt.getAsObject()).map(([k, v]) => [k, formatCell(v)])
+            );
+            if (!onRow(fields, `جدول: ${tableName}`, r)) return;
           }
-          checkRow(fields, `ورقة: ${sheetName}`, r + 1);
+        } finally {
+          stmt.free();
         }
       }
-      return { hits, rowsScanned };
+    } finally {
+      db.close();
     }
+    return;
+  }
 
-    if (format.category === 'sqlite') {
-      const SQL = await getSqlJs();
-      const buf = await file.arrayBuffer();
-      if (isCancelled()) return { hits, rowsScanned };
-      const db = new SQL.Database(new Uint8Array(buf));
-      try {
-        const tablesRes = db.exec(
-          "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        );
-        const tableNames: string[] =
-          tablesRes[0]?.values?.map((v) => String(v[0])) || [];
-
-        for (const tableName of tableNames) {
-          if (isCancelled() || hits.length >= maxHits) break;
-          const safeTable = `"${tableName.replace(/"/g, '""')}"`;
-          const stmt = db.prepare(`SELECT * FROM ${safeTable}`);
-          let rowIdx = 0;
-          try {
-            while (stmt.step()) {
-              if (isCancelled() || hits.length >= maxHits) break;
-              rowIdx++;
-              const rowObj = stmt.getAsObject();
-              const fields: Record<string, string> = {};
-              for (const [k, v] of Object.entries(rowObj)) {
-                fields[k] = v === null || v === undefined ? '' : String(v);
-              }
-              checkRow(fields, `جدول: ${tableName}`, rowIdx);
-            }
-          } finally {
-            stmt.free();
-          }
-        }
-      } finally {
-        db.close();
-      }
-      return { hits, rowsScanned };
+  const [{ default: MDBReader }, { Buffer: PolyBuffer }] = await Promise.all([
+    import('mdb-reader/browser'),
+    import('buffer'),
+  ]);
+  const reader = new MDBReader(PolyBuffer.from(await file.arrayBuffer()));
+  for (const tableName of reader.getTableNames()) {
+    const rows = reader.getTable(tableName).getData() as Array<Record<string, unknown>>;
+    for (let r = 0; r < rows.length; r++) {
+      const fields = Object.fromEntries(Object.entries(rows[r]).map(([k, v]) => [k, formatCell(v)]));
+      if (!onRow(fields, `جدول: ${tableName}`, r + 1)) return;
     }
-
-    if (format.category === 'access') {
-      const [{ default: MDBReader }, { Buffer: PolyBuffer }] = await Promise.all([
-        import('mdb-reader/browser'),
-        import('buffer'),
-      ]);
-      const buf = await file.arrayBuffer();
-      if (isCancelled()) return { hits, rowsScanned };
-      const reader = new MDBReader(PolyBuffer.from(buf));
-      const tableNames = reader.getTableNames();
-
-      for (const tableName of tableNames) {
-        if (isCancelled() || hits.length >= maxHits) break;
-        const table = reader.getTable(tableName);
-        const rows = table.getData();
-        for (let r = 0; r < rows.length; r++) {
-          if (isCancelled() || hits.length >= maxHits) break;
-          const rawObj = rows[r] as Record<string, unknown>;
-          const fields: Record<string, string> = {};
-          for (const [k, v] of Object.entries(rawObj)) {
-            if (v instanceof Date) fields[k] = v.toISOString().slice(0, 10);
-            else if (v !== null && v !== undefined) fields[k] = String(v);
-            else fields[k] = '';
-          }
-          checkRow(fields, `جدول: ${tableName}`, r + 1);
-        }
-      }
-      return { hits, rowsScanned };
-    }
-
-    return { hits, rowsScanned };
-  } catch (err) {
-    return {
-      hits,
-      rowsScanned,
-      error: err instanceof Error ? err.message : 'تعذرت قراءة قاعدة البيانات',
-    };
   }
 }
