@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Archive, RotateCcw, Eye } from 'lucide-react';
+import { Archive, RotateCcw, Printer, Eye } from 'lucide-react';
 import { ArchivedSnapshot, Entity, WorkspacePreset } from '../types/schema';
 import { formatDateAr } from '../utils/text';
 import { Avatar } from './Avatar';
@@ -10,6 +10,7 @@ interface ArchiveVaultViewProps {
   selectedSnapshotId?: string | null;
   onSelectSnapshotId: (id: string | null) => void;
   onReopenCase: (snapshotId: string) => void;
+  onOpenReport: (snapshotId: string) => void;
   onViewFrozenEntity: (entity: Entity, snapshot: ArchivedSnapshot) => void;
 }
 
@@ -19,6 +20,7 @@ export function ArchiveVaultView({
   selectedSnapshotId,
   onSelectSnapshotId,
   onReopenCase,
+  onOpenReport,
   onViewFrozenEntity,
 }: ArchiveVaultViewProps) {
   const active = snapshots.find((s) => s.id === selectedSnapshotId) || snapshots[0] || null;
@@ -77,6 +79,15 @@ export function ArchiveVaultView({
                     <h2 className="text-xl font-bold text-[#0f1f3d]">{active.caseData.title}</h2>
                   </div>
                   {!confirmReopen ? (
+                    <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenReport(active.id)}
+                      className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0f1f3d] border border-slate-300 rounded-lg hover:bg-slate-50"
+                    >
+                      <Printer size={14} />
+                      تقرير PDF
+                    </button>
                     <button
                       type="button"
                       onClick={() => setConfirmReopen(true)}
@@ -85,6 +96,7 @@ export function ArchiveVaultView({
                       <RotateCcw size={14} />
                       إعادة فتح الملف
                     </button>
+                    </div>
                   ) : (
                     <div className="flex items-center gap-2">
                       <button

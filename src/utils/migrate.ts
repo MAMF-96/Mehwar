@@ -31,6 +31,7 @@ function normalizeEntity(raw: Raw): Entity {
     })),
     notes: text(raw.notes),
     attachments: strings(raw.attachments),
+    mergedIds: strings(raw.mergedIds),
   };
 }
 
@@ -87,6 +88,12 @@ export function normalizeState(raw: unknown): AppState {
       entitiesSnapshot: list<Raw>(snap.entitiesSnapshot).map(normalizeEntity),
       relationsSnapshot: list(snap.relationsSnapshot),
     })),
+    trash: list<Raw>(raw.trash).map((t) => ({
+      deletedAt: text(t.deletedAt),
+      entity: normalizeEntity(isObject(t.entity) ? t.entity : {}),
+      relations: list(t.relations),
+      caseIds: strings(t.caseIds),
+    })),
     searchHistory: list(raw.searchHistory),
     pendingEntries: list<AppState['pendingEntries'][number]>(raw.pendingEntries).map((p) => ({
       ...p,
@@ -98,5 +105,6 @@ export function normalizeState(raw: unknown): AppState {
     darkMode: Boolean(raw.darkMode),
     onboardingCompleted: Boolean(raw.onboardingCompleted),
     lastUpdated: text(raw.lastUpdated),
+    lastBackupAt: typeof raw.lastBackupAt === 'string' ? raw.lastBackupAt : undefined,
   };
 }

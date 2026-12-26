@@ -245,6 +245,8 @@ function formatCell(value: unknown): string {
     const iso = value.toISOString();
     return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso.slice(0, 16).replace('T', ' ');
   }
+  // Pictures and other binary cells have no text to search or import.
+  if (value instanceof Uint8Array) return '';
   return value === null || value === undefined ? '' : String(value).trim();
 }
 
@@ -309,10 +311,17 @@ export async function readBinaryDatabase(file: File, onRow: BinaryRowHandler): P
     return;
   }
 
-  const [{ default: MDBReader }, { Buffer: PolyBuffer }] = await Promise.all([
-    import('mdb-reader/browser'),
-    import('buffer'),
-  ]);
+  // The stream and crypto libraries under mdb-reader expect these Node globals, which browsers
+  // do not have, so they must exist before it loads.
+  const { Buffer: PolyBuffer } = await import('buffer');
+  const scope = globalThis as { process?: unknown; Buffer?: unknown };
+  scope.Buffer ??= PolyBuffer;
+  scope.process ??= {
+    env: {},
+    version: 'v20.0.0',
+    nextTick: (fn: (...args: unknown[]) => void, ...args: unknown[]) => queueMicrotask(() => fn(...args)),
+  };
+  const { default: MDBReader } = await import('mdb-reader/browser');
   const reader = new MDBReader(PolyBuffer.from(await file.arrayBuffer()));
   for (const tableName of reader.getTableNames()) {
     const rows = reader.getTable(tableName).getData() as Array<Record<string, unknown>>;
@@ -321,4 +330,34 @@ export async function readBinaryDatabase(file: File, onRow: BinaryRowHandler): P
       if (!onRow(fields, `جدول: ${tableName}`, r + 1)) return;
     }
   }
+}
+
+/** More rows than this belong in the file search, not in the encrypted workspace. */
+export const MAX_IMPORT_ROWS = 20_000;
+
+export interface ImportTable {
+  name: string;
+  headers: string[];
+  rows: Array<Record<string, string>>;
+  /** Can be higher than rows.length: rows past MAX_IMPORT_ROWS are counted, not kept. */
+  totalRows: number;
+}
+
+/** Sheets of an Excel file, or tables of a SQLite or Access database. Empty ones are left out. */
+export async function readImportTables(file: File): Promise<ImportTable[]> {
+  const tables = new Map<string, ImportTable & { headerSet: Set<string> }>();
+  await readBinaryDatabase(file, (fields, name) => {
+    let table = tables.get(name);
+    if (!table) tables.set(name, (table = { name, headers: [], headerSet: new Set(), rows: [], totalRows: 0 }));
+    if (!Object.values(fields).some(Boolean)) return true;
+    table.totalRows++;
+    if (table.rows.length < MAX_IMPORT_ROWS) {
+      Object.keys(fields).forEach((h) => table.headerSet.add(h));
+      table.rows.push(fields);
+    }
+    return true;
+  });
+  return [...tables.values()]
+    .filter((t) => t.rows.length > 0)
+    .map(({ name, headerSet, rows, totalRows }) => ({ name, headers: [...headerSet], rows, totalRows }));
 }

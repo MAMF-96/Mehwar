@@ -15,7 +15,7 @@ export function findByReference(state: AppState, reference: string): Entity | un
   );
   const matches = state.entities.filter(
     (e) =>
-      submittedAs.has(e.core.id) ||
+      [e.core.id, ...(e.mergedIds ?? [])].some((id) => submittedAs.has(id)) ||
       [e.identifiers.code, e.identifiers.nationalId, e.modeFields.employeeCode, e.core.id].some(
         (v) => v && compactValue(v) === needle
       )

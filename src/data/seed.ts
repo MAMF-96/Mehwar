@@ -518,6 +518,7 @@ export const INITIAL_STATE: AppState = {
   relations: SEED_RELATIONS,
   cases: SEED_CASES,
   archivedSnapshots: SEED_ARCHIVED_SNAPSHOTS,
+  trash: [],
   searchHistory: [
     {
       id: 'sh-1',

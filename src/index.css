@@ -171,11 +171,18 @@ textarea:focus-visible {
   .no-print {
     display: none !important;
   }
+  /* A full-page view covers the workspace on screen, but paper would show both. */
+  body:has(.print-container) .print-behind {
+    display: none !important;
+  }
   .print-only {
     display: block !important;
   }
   .print-container {
+    /* An entrance animation starts over in print, and the page would come out blank. */
+    animation: none !important;
     position: static !important;
+    width: 100% !important;
     overflow: visible !important;
     height: auto !important;
     padding: 0 !important;

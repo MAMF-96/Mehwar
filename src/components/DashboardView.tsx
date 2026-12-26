@@ -2,6 +2,7 @@ import { ArrowLeft, Calendar, Network, Upload, Plus } from 'lucide-react';
 import { AppState, WorkspacePreset } from '../types/schema';
 import { CASE_STATUS_LABELS, PRIORITY_LABELS } from '../data/presets';
 import { formatDateAr } from '../utils/text';
+import { CASE_ALERT_DAYS, daysUntil, describeDays } from '../utils/reminders';
 import { Avatar } from './Avatar';
 
 interface DashboardViewProps {
@@ -174,7 +175,12 @@ export function DashboardView({
                 upcomingDeadlines.map((c) => (
                   <div key={c.id} className="p-4">
                     <div className="flex items-center justify-between gap-2 text-xs tabular-nums mb-1">
-                      <span className="font-bold text-[#9a732f]">{formatDateAr(c.nextDate)}</span>
+                      <span className="font-bold text-[#9a732f]">
+                        {formatDateAr(c.nextDate)}
+                        {c.status !== 'closed' && daysUntil(c.nextDate) <= CASE_ALERT_DAYS && (
+                          <span className="ms-2 text-rose-700">{describeDays(daysUntil(c.nextDate))}</span>
+                        )}
+                      </span>
                       <span className="font-mono text-slate-500">{c.referenceNumber}</span>
                     </div>
                     <div className="text-sm font-semibold text-slate-900">

@@ -106,9 +106,9 @@ export function FocusDetailView({
   const linkedArchived = useMemo(
     () =>
       archivedSnapshots.filter((snap) =>
-        snap.entitiesSnapshot.some((e) => e.core.id === entity.core.id)
+        snap.entitiesSnapshot.some((e) => [entity.core.id, ...(entity.mergedIds ?? [])].includes(e.core.id))
       ),
-    [archivedSnapshots, entity.core.id]
+    [archivedSnapshots, entity.core.id, entity.mergedIds]
   );
 
   // Direct graph connections

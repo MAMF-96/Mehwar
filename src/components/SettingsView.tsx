@@ -14,6 +14,7 @@ interface SettingsViewProps {
   emptyState: AppState;
   onUpdateCustomPreset: (preset: WorkspacePreset) => void;
   onReplaceState: (next: AppState, action: string, details: string) => void;
+  onExported: (details: string) => void;
   onAudit: (action: string, details: string) => void;
   onOpenSetupWizard: () => void;
 }
@@ -40,6 +41,7 @@ export function SettingsView({
   emptyState,
   onUpdateCustomPreset,
   onReplaceState,
+  onExported,
   onAudit,
   onOpenSetupWizard,
 }: SettingsViewProps) {
@@ -96,7 +98,7 @@ export function SettingsView({
       a.download = `mihwar-backup-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      onAudit('تصدير نسخة احتياطية', describe(state));
+      onExported(describe(state));
       setStatus({ text: 'تم تصدير نسخة مشفرة. تُفتح بكلمة مرور المدير الحالية.' });
     } catch (err) {
       setStatus({ text: `تعذّر تصدير النسخة: ${String(err)}`, failed: true });

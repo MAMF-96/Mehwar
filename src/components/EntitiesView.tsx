@@ -1,5 +1,5 @@
 import { useDeferredValue, useState, useMemo } from 'react';
-import { Plus, Search, Pencil, Trash2, Eye, Sparkles } from 'lucide-react';
+import { Plus, Search, Pencil, Trash2, Eye, Sparkles, GitMerge } from 'lucide-react';
 import { Entity, EntityType, RelationEdge, WorkspacePreset } from '../types/schema';
 import { STATUS_META } from '../data/presets';
 import { normalizeText } from '../utils/text';
@@ -14,6 +14,9 @@ interface EntitiesViewProps {
   onAddEntity: () => void;
   onEditEntity: (entity: Entity) => void;
   onDeleteEntity: (entity: Entity) => void;
+  trashCount: number;
+  onOpenTrash: () => void;
+  onOpenMerge: () => void;
 }
 
 const PAGE_SIZE = 100;
@@ -26,6 +29,9 @@ export function EntitiesView({
   onAddEntity,
   onEditEntity,
   onDeleteEntity,
+  trashCount,
+  onOpenTrash,
+  onOpenMerge,
 }: EntitiesViewProps) {
   const [filterType, setFilterType] = useState<'all' | EntityType>('all');
   const [search, setSearch] = useState('');
@@ -67,6 +73,23 @@ export function EntitiesView({
             الأشخاص والشركات والمواقع المرتبطة بالملفات مع سجلات قواعد البيانات الخارجية.
           </p>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpenMerge}
+          className="flex items-center gap-2 px-3.5 py-2 text-sm font-semibold text-[#0f1f3d] bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+        >
+          <GitMerge size={15} />
+          دمج المكرر
+        </button>
+        <button
+          type="button"
+          onClick={onOpenTrash}
+          className="flex items-center gap-2 px-3.5 py-2 text-sm font-semibold text-[#0f1f3d] bg-white border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap"
+        >
+          <Trash2 size={15} />
+          المحذوفات ({trashCount})
+        </button>
         <button
           type="button"
           onClick={onAddEntity}
@@ -75,6 +98,7 @@ export function EntitiesView({
           <Plus size={16} />
           إضافة {preset.labels.mainEntity}
         </button>
+        </div>
       </div>
 
       {/* Filter & Search Toolbar */}

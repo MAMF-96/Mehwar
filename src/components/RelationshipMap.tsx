@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ChevronLeft,
   Link2,
+  Route,
   Plus,
   X,
   LayoutTemplate,
@@ -29,6 +30,7 @@ interface RelationshipMapProps {
   onResetNodePos: (layout: 'tree' | 'graph') => void;
   onOpenAddEntity: () => void;
   onOpenAddRelation: (sourceId?: string) => void;
+  onOpenPath: () => void;
   onAutoLinkAll?: (newEdges: RelationEdge[]) => void;
 }
 
@@ -564,6 +566,7 @@ export function RelationshipMap({
   onResetNodePos,
   onOpenAddEntity,
   onOpenAddRelation,
+  onOpenPath,
   onAutoLinkAll,
 }: RelationshipMapProps) {
   const [layoutMode, setLayoutMode] = useState<'tree' | 'graph'>('tree');
@@ -1038,6 +1041,14 @@ export function RelationshipMap({
           >
             <Link2 size={14} />
             إضافة صلة
+          </button>
+          <button
+            type="button"
+            onClick={onOpenPath}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <Route size={14} />
+            أقصر مسار
           </button>
           <button
             type="button"

@@ -58,6 +58,8 @@ export interface Entity {
   isKeySlide?: boolean;
   slideSummary?: string;
   generation?: number; // for clean hierarchical tree layout (0 = apex, 1 = middle, 2 = leaf)
+  /** Ids of records that were merged into this one: archives and old references still use them */
+  mergedIds?: string[];
   managerId?: string; // HR direct manager reference for clickable jump in Focus Detail Mode
 }
 
@@ -200,6 +202,14 @@ export interface AuditLogEntry {
   details: string;
 }
 
+/** A deleted entity with everything needed to put it back */
+export interface TrashItem {
+  deletedAt: string;
+  entity: Entity;
+  relations: RelationEdge[];
+  caseIds: string[];
+}
+
 export interface AppState {
   activeMode: WorkspaceModeId;
   customPreset: WorkspacePreset;
@@ -207,6 +217,7 @@ export interface AppState {
   relations: RelationEdge[];
   cases: CaseFile[];
   archivedSnapshots: ArchivedSnapshot[];
+  trash: TrashItem[];
   searchHistory: SearchHistoryItem[];
   pendingEntries: PendingEntry[];
   modificationRequests: ModificationRequest[];
@@ -215,6 +226,7 @@ export interface AppState {
   darkMode?: boolean;
   onboardingCompleted?: boolean;
   lastUpdated: string;
+  lastBackupAt?: string;
 }
 
 export type BigSearchQueryMode = 'any' | 'all' | 'exact' | 'compact';

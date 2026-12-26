@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   LayoutDashboard,
   Network,
@@ -16,6 +16,7 @@ import {
   Moon,
   Sun,
   HardDrive,
+  Undo2,
 } from 'lucide-react';
 import {
   AppState,
@@ -34,6 +35,9 @@ import { VaultSession, SaveStatus } from '../utils/session';
 import { applyModification, auditEntry } from '../utils/requests';
 import { pickFields } from '../utils/fields';
 import { generateId } from '../utils/text';
+import { mergeEntities, restoreEntity, trashEntity } from '../utils/people';
+import { dueCases, needsBackup } from '../utils/reminders';
+import { useIdleLock } from '../utils/useIdleLock';
 import { discoverAllLinks, materializeAutoLinks } from '../utils/autoLinker';
 import { GlobalSearch } from './GlobalSearch';
 import { DashboardView } from './DashboardView';
@@ -47,12 +51,28 @@ import { SettingsView } from './SettingsView';
 import { FocusDetailView } from './FocusDetailView';
 import { EntityModal, RelationModal, CaseModal } from './Modals';
 import { InheritanceModal } from './InheritanceModal';
-import { ConfirmDialog } from './Dialog';
+import { ConfirmDialog, Dialog } from './Dialog';
+import { MergeDialog, PathDialog } from './PeopleDialogs';
+import { TrashDialog } from './TrashDialog';
+import { CaseReport } from './CaseReport';
 import { ApprovalsView } from './ApprovalsView';
 import { OnboardingWizard } from './OnboardingWizard';
 import { BigDbSearchView } from './BigDbSearchView';
 
 const ADMIN = 'المدير (Admin)';
+
+/** What "undo" puts back. The audit log and reference numbers only ever move forward. */
+const UNDO_KEYS = [
+  'customPreset',
+  'entities',
+  'relations',
+  'cases',
+  'archivedSnapshots',
+  'trash',
+  'pendingEntries',
+  'modificationRequests',
+] as const;
+const MAX_UNDO = 20;
 
 const withAudit = (state: AppState, action: string, details: string): AppState => ({
   ...state,
@@ -93,6 +113,12 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
   const [editingEntity, setEditingEntity] = useState<Entity | null | undefined>(undefined);
   const [editingCase, setEditingCase] = useState<CaseFile | null | undefined>(undefined);
   const [relationModalSourceId, setRelationModalSourceId] = useState<string | null | undefined>(undefined);
+  const [showMerge, setShowMerge] = useState(false);
+  const [showPath, setShowPath] = useState(false);
+  const [showTrash, setShowTrash] = useState(false);
+  const [report, setReport] = useState<{ caseId: string } | { snapshotId: string } | null>(null);
+  const [hideDueAlert, setHideDueAlert] = useState(false);
+  const [hideBackupAlert, setHideBackupAlert] = useState(false);
   const [inheritanceEntity, setInheritanceEntity] = useState<Entity | null>(null);
 
   // Toast feedback
@@ -111,6 +137,37 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
       session.onStatus = () => {};
     };
   }, [session]);
+
+  // Each change of the data is one step back, kept in memory until the workspace is locked.
+  const [undoStack, setUndoStack] = useState<AppState[]>([]);
+  const lastState = useRef(state);
+  const undoing = useRef(false);
+  useEffect(() => {
+    const before = lastState.current;
+    lastState.current = state;
+    if (undoing.current) {
+      undoing.current = false;
+      return;
+    }
+    if (UNDO_KEYS.some((key) => before[key] !== state[key])) {
+      setUndoStack((stack) => [...stack.slice(1 - MAX_UNDO), before]);
+    }
+  }, [state]);
+
+  const handleUndo = () => {
+    const before = undoStack.at(-1);
+    if (!before) return;
+    undoing.current = true;
+    setUndoStack((stack) => stack.slice(0, -1));
+    setState((prev) =>
+      withAudit(
+        { ...prev, ...Object.fromEntries(UNDO_KEYS.map((key) => [key, before[key]])) },
+        'تراجع',
+        'تم التراجع عن آخر تعديل في البيانات.'
+      )
+    );
+    showToast('تم التراجع عن آخر تعديل.');
+  };
 
   useEffect(() => {
     if (state !== initialState) session.schedule(state);
@@ -156,6 +213,20 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleLockApp]);
+
+  const idleWarning = useIdleLock(handleLockApp);
+
+  // Paper is white: a report printed in dark mode would come out unreadable.
+  useEffect(() => {
+    const light = () => document.documentElement.classList.remove('dark');
+    const restore = () => document.documentElement.classList.toggle('dark', Boolean(state.darkMode));
+    window.addEventListener('beforeprint', light);
+    window.addEventListener('afterprint', restore);
+    return () => {
+      window.removeEventListener('beforeprint', light);
+      window.removeEventListener('afterprint', restore);
+    };
+  }, [state.darkMode]);
 
   const activePreset: WorkspacePreset = state.customPreset;
 
@@ -246,22 +317,33 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
   const handleDeleteEntity = (entity: Entity) => {
     const { id, name } = entity.core;
     setState((prev) =>
-      withAudit(
-        {
-          ...prev,
-          entities: prev.entities.filter((e) => e.core.id !== id),
-          relations: prev.relations.filter((r) => r.sourceId !== id && r.targetId !== id),
-          cases: prev.cases.map((c) => ({
-            ...c,
-            entityIds: c.entityIds.filter((eid) => eid !== id),
-          })),
-        },
-        'حذف كيان',
-        `تم حذف «${name}» وروابطه.`
-      )
+      withAudit(trashEntity(prev, id), 'حذف كيان', `نُقل «${name}» وروابطه إلى المحذوفات.`)
     );
     setDeletingEntity(null);
-    showToast('تم حذف الكيان وروابطه.');
+    showToast('نُقل الكيان وروابطه إلى المحذوفات.');
+  };
+
+  const handleRestoreEntity = (id: string) => {
+    const name = state.trash.find((t) => t.entity.core.id === id)?.entity.core.name;
+    setState((prev) => withAudit(restoreEntity(prev, id), 'استعادة كيان محذوف', name ?? id));
+    showToast(`تمت استعادة «${name}» وروابطه.`);
+  };
+
+  const handlePurgeTrash = (ids: string[]) => {
+    setState((prev) =>
+      withAudit(
+        { ...prev, trash: prev.trash.filter((t) => !ids.includes(t.entity.core.id)) },
+        'حذف نهائي',
+        `حُذف ${ids.length} سجل نهائياً.`
+      )
+    );
+  };
+
+  const handleMerge = (keepId: string, dropId: string) => {
+    const nameOf = (id: string) => state.entities.find((e) => e.core.id === id)?.core.name;
+    const details = `دُمج «${nameOf(dropId)}» في «${nameOf(keepId)}».`;
+    setState((prev) => withAudit(mergeEntities(prev, keepId, dropId), 'دمج سجلين', details));
+    showToast(details);
   };
 
   const handleUpdateNodePos = useCallback(
@@ -608,6 +690,26 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
     [state.pendingEntries, state.modificationRequests]
   );
 
+  const due = useMemo(() => dueCases(domainCases), [domainCases]);
+
+  const reportData = useMemo(() => {
+    if (!report) return null;
+    if ('caseId' in report) {
+      const caseFile = domainCases.find((c) => c.id === report.caseId);
+      return caseFile ? { caseFile, entities: domainEntities, relations: domainRelations } : null;
+    }
+    const snap = domainSnapshots.find((s) => s.id === report.snapshotId);
+    return snap
+      ? {
+          caseFile: snap.caseData,
+          entities: snap.entitiesSnapshot,
+          relations: snap.relationsSnapshot,
+          archivedAt: snap.archivedAt,
+        }
+      : null;
+  }, [report, domainCases, domainEntities, domainRelations, domainSnapshots]);
+  const closeReport = useCallback(() => setReport(null), []);
+
   const navItems: Array<{
     id: AppView;
     label: string;
@@ -616,7 +718,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
   }> = [
     { id: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
     { id: 'map', label: activePreset.labels.map, icon: Network },
-    { id: 'cases', label: activePreset.labels.cases, icon: FolderOpen },
+    { id: 'cases', label: activePreset.labels.cases, icon: FolderOpen, badge: due.length },
     { id: 'entities', label: activePreset.labels.entities, icon: Users },
     {
       id: 'approvals',
@@ -728,7 +830,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col print-behind">
         {/* Top Utility Header */}
         <header className="sticky top-0 z-30 h-16 px-4 lg:px-6 bg-white border-b border-slate-200 flex items-center justify-between gap-4 no-print">
           <div className="flex items-center gap-3 flex-1 min-w-0">
@@ -784,6 +886,16 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
             </div>
             <button
               type="button"
+              disabled={undoStack.length === 0}
+              onClick={handleUndo}
+              title="تراجع عن آخر تعديل"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-[#0f1f3d] disabled:opacity-40"
+            >
+              <Undo2 size={13} />
+              <span className="sr-only sm:not-sr-only">تراجع</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setState((prev) => ({ ...prev, darkMode: !prev.darkMode }))}
               title={state.darkMode ? 'التبديل للوضع النهاري' : 'التبديل للوضع الداكن (غرفة العمليات)'}
               aria-label={state.darkMode ? 'الوضع النهاري' : 'الوضع الداكن'}
@@ -816,6 +928,23 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
           </div>
         )}
 
+        {due.length > 0 && !hideDueAlert && (
+          <Alert
+            text={`${due.length} ملف موعده خلال 7 أيام أو فات موعده.`}
+            action="عرض المواعيد"
+            onAction={() => setActiveView('dashboard')}
+            onHide={() => setHideDueAlert(true)}
+          />
+        )}
+        {needsBackup(state) && !hideBackupAlert && (
+          <Alert
+            text="لم تُصدَّر نسخة احتياطية خلال آخر 7 أيام. مسح بيانات المتصفح يحذف كل شيء."
+            action="إلى النسخ الاحتياطي"
+            onAction={() => setActiveView('settings')}
+            onHide={() => setHideBackupAlert(true)}
+          />
+        )}
+
         {/* Active Workspace View */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
           {activeView === 'dashboard' && (
@@ -845,6 +974,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
               onResetNodePos={handleResetNodePos}
               onOpenAddEntity={() => setEditingEntity(null)}
               onOpenAddRelation={(sourceId) => setRelationModalSourceId(sourceId || '')}
+              onOpenPath={() => setShowPath(true)}
               onAutoLinkAll={handleAutoLinkAll}
             />
           )}
@@ -859,6 +989,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
               onAddCase={() => setEditingCase(null)}
               onEditCase={(c) => setEditingCase(c)}
               onArchiveCase={handleArchiveCase}
+              onOpenReport={(caseId) => setReport({ caseId })}
               onAddTimelineEvent={handleAddTimelineEvent}
               onSelectEntity={(id) => {
                 setFocusSnapshotContext(null);
@@ -879,6 +1010,9 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
               onAddEntity={() => setEditingEntity(null)}
               onEditEntity={(ent) => setEditingEntity(ent)}
               onDeleteEntity={setDeletingEntity}
+              trashCount={state.trash.length}
+              onOpenTrash={() => setShowTrash(true)}
+              onOpenMerge={() => setShowMerge(true)}
             />
           )}
 
@@ -948,6 +1082,7 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
               selectedSnapshotId={selectedSnapshotId}
               onSelectSnapshotId={setSelectedSnapshotId}
               onReopenCase={handleReopenCase}
+              onOpenReport={(snapshotId) => setReport({ snapshotId })}
               onViewFrozenEntity={(entity, snapshot) => {
                 setFocusEntityId(null);
                 setFocusSnapshotContext({ entity, snapshot });
@@ -988,6 +1123,11 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
                 setState((prev) => ({ ...prev, customPreset: preset, activeMode: 'custom' }))
               }
               onReplaceState={handleReplaceState}
+              onExported={(details) =>
+                setState((prev) =>
+                  withAudit({ ...prev, lastBackupAt: new Date().toISOString() }, 'تصدير نسخة احتياطية', details)
+                )
+              }
               onAudit={(action, details) => setState((prev) => withAudit(prev, action, details))}
               demoState={INITIAL_STATE}
               emptyState={EMPTY_STATE}
@@ -1042,6 +1182,42 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
         />
       )}
 
+      {reportData && <CaseReport {...reportData} preset={activePreset} onClose={closeReport} />}
+
+      {showMerge && (
+        <MergeDialog entities={domainEntities} onMerge={handleMerge} onClose={() => setShowMerge(false)} />
+      )}
+
+      {showPath && (
+        <PathDialog
+          entities={domainEntities}
+          relations={domainRelations}
+          onSelectEntity={(id) => {
+            setShowPath(false);
+            setFocusSnapshotContext(null);
+            setFocusEntityId(id);
+          }}
+          onClose={() => setShowPath(false)}
+        />
+      )}
+
+      {showTrash && (
+        <TrashDialog
+          trash={state.trash}
+          onRestore={handleRestoreEntity}
+          onPurge={handlePurgeTrash}
+          onClose={() => setShowTrash(false)}
+        />
+      )}
+
+      {idleWarning && (
+        <Dialog label="سيُقفل البرنامج" onClose={() => {}} size="max-w-md">
+          <p role="alert" className="bg-white rounded-2xl border border-slate-200 shadow-2xl p-6 text-sm font-semibold text-[#0f1f3d]">
+            سيُقفل البرنامج خلال دقيقة لعدم النشاط. حرّك الفأرة أو اضغط أي مفتاح للمتابعة.
+          </p>
+        </Dialog>
+      )}
+
       {/* CRUD Modals */}
       {editingEntity !== undefined && (
         <EntityModal
@@ -1086,8 +1262,8 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
       {deletingEntity && (
         <ConfirmDialog
           title={`حذف «${deletingEntity.core.name}»؟`}
-          message="سيُحذف الكيان وكل روابطه وسجلاته المستوردة، ويُزال من القضايا الجارية. لا يمكن التراجع عن الحذف. لقطات الأرشيف لا تتأثر."
-          confirmLabel="حذف نهائي"
+          message="سيُنقل الكيان وروابطه وسجلاته المستوردة إلى المحذوفات، ويُزال من القضايا. يمكنك استعادته من «المحذوفات». لقطات الأرشيف لا تتأثر."
+          confirmLabel="نقل إلى المحذوفات"
           onConfirm={() => handleDeleteEntity(deletingEntity)}
           onClose={() => setDeletingEntity(null)}
         />
@@ -1112,6 +1288,23 @@ export function Workspace({ session, initialState, notice, onLocked }: Workspace
           {toast}
         </div>
       )}
+    </div>
+  );
+}
+
+function Alert({ text, action, onAction, onHide }: { text: string; action: string; onAction: () => void; onHide: () => void }) {
+  return (
+    <div
+      role="status"
+      className="px-4 lg:px-6 py-2 bg-[#f6eedd] border-b border-[#b48a3e]/40 text-xs font-semibold text-[#5f4517] flex flex-wrap items-center gap-3 no-print"
+    >
+      {text}
+      <button type="button" onClick={onAction} className="underline">
+        {action}
+      </button>
+      <button type="button" onClick={onHide} aria-label={`إخفاء: ${text}`} className="ms-auto p-1">
+        <X size={14} />
+      </button>
     </div>
   );
 }

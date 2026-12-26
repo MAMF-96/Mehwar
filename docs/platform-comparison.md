@@ -83,7 +83,7 @@ Cases ──archive──> read-only snapshot ──> deep search
 | Requirement | State | Where it lives |
 |---|---|---|
 | Single flexible Custom Mode | Done | `OnboardingWizard`, `SettingsView` |
-| Schema-less import and auto-linking | **Partly:** the importer takes CSV and JSON. Excel, SQLite, Access, SQL and XML can be searched and attached row by row | `utils/parser.ts`, `utils/autoLinker.ts`, `utils/records.ts` |
+| Schema-less import and auto-linking | Done for CSV, JSON, Excel, SQLite and Access, up to 20,000 rows per Excel sheet or database table. Larger tables, SQL and XML can be searched and attached row by row | `utils/parser.ts`, `utils/bigDbFormats.ts`, `utils/autoLinker.ts` |
 | Interactive map and tree | Done for small and medium sets. Drawing thousands of cards at once is not tested | `RelationshipMap` |
 | Focus Mode: photo left in Arabic, right in English, details 75% | Done | `FocusDetailView` |
 | Full case archive | Done. Reopening a case keeps its snapshot | `ArchiveVaultView` |

@@ -9,6 +9,7 @@ import {
   isDefaultLinkKey,
 } from '../utils/parser';
 import { decodeText } from '../utils/decode';
+import { ImportTable, isBinaryDbFormat, MAX_IMPORT_ROWS, readImportTables } from '../utils/bigDbFormats';
 
 interface ImportDatabaseViewProps {
   entities: Entity[];
@@ -28,7 +29,14 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
   const [doneBanner, setDoneBanner] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
 
-  const parsed = useMemo(() => parseTabularData(rawText), [rawText]);
+  // Sheets or tables of an Excel, SQLite or Access file. Empty when the source is text.
+  const [tables, setTables] = useState<ImportTable[]>([]);
+  const [tableIndex, setTableIndex] = useState(0);
+  const [reading, setReading] = useState(false);
+
+  const table: ImportTable | undefined = tables[tableIndex];
+  const parsed = useMemo(() => table ?? parseTabularData(rawText), [table, rawText]);
+  const tooManyRows = table !== undefined && table.totalRows > MAX_IMPORT_ROWS;
 
   const effectiveLinkKeys = useMemo(
     () => parsed.headers.filter((h) => (selectedKeys ? selectedKeys.includes(h) : isDefaultLinkKey(h))),
@@ -48,15 +56,27 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
     const file = input.files?.[0];
     if (!file) return;
     setDoneBanner(null);
+    setReadError(null);
+    setReading(true);
     try {
-      setRawText(decodeText(await file.arrayBuffer()));
+      if (isBinaryDbFormat(file.name)) {
+        const found = await readImportTables(file);
+        if (found.length === 0) throw new Error('لا توجد صفوف في الملف');
+        setTables(found);
+        setTableIndex(0);
+        setRawText('');
+      } else {
+        setRawText(decodeText(await file.arrayBuffer()));
+        setTables([]);
+      }
       setSourceName(file.name);
       setSelectedKeys(null);
-      setReadError(null);
-    } catch {
-      setReadError(`تعذرت قراءة الملف ${file.name}.`);
+    } catch (err) {
+      setReadError(`تعذرت قراءة الملف ${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setReading(false);
+      input.value = '';
     }
-    input.value = '';
   };
 
   const toggleKey = (header: string) => {
@@ -68,16 +88,19 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
   };
 
   const handleImport = () => {
-    if (previews.length === 0) return;
+    if (previews.length === 0 || tooManyRows) return;
     const { updatedEntities, mergedCount, createdCount } = applyDatabaseImport(
       entities,
       previews,
-      sourceName
+      table ? `${sourceName} — ${table.name}` : sourceName
     );
     const msg = `تم دمج ${mergedCount} سجل مع كيانات قائمة وإنشاء ${createdCount} كيان جديد مع الاحتفاظ بجميع الأعمدة (${parsed.headers.length} عمود).`;
     onCommitImport(updatedEntities, msg);
     setDoneBanner(msg);
     setRawText('');
+    // The other sheets of the same file stay ready to import.
+    setTables(tables.filter((t) => t !== table));
+    setTableIndex(0);
     setSelectedKeys(null);
   };
 
@@ -87,7 +110,7 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
         <div>
           <h1 className="text-2xl font-bold text-[#0f1f3d]">استيراد قاعدة بيانات خارجية</h1>
           <p className="text-sm text-slate-600 mt-1">
-            يقبل أي ملف CSV أو JSON أو جدول منسوخ من Excel بغض النظر عن الأعمدة — لا يتم حذف أي حقل غير معروف.
+            يقبل ملفات Excel وSQLite وAccess وCSV وJSON أو جدولاً منسوخاً بغض النظر عن الأعمدة — لا يتم حذف أي حقل غير معروف.
           </p>
         </div>
         <button
@@ -95,6 +118,7 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
           onClick={() => {
             setSourceName('بيان_تحويلات_2026.csv');
             setRawText(SAMPLE_CSV);
+            setTables([]);
             setSelectedKeys(null);
             setDoneBanner(null);
           }}
@@ -133,10 +157,11 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
           <div className="flex items-end">
             <label className="w-full h-10 flex items-center justify-center gap-2 px-4 rounded-lg border border-dashed border-[#b48a3e] bg-[#f6eedd]/30 hover:bg-[#f6eedd]/60 text-xs font-semibold text-[#0f1f3d] cursor-pointer transition-colors">
               <Upload size={15} />
-              اختر ملف CSV أو JSON من جهازك
+              {reading ? 'جارٍ قراءة الملف...' : 'اختر ملف Excel أو SQLite أو Access أو CSV أو JSON'}
               <input
                 type="file"
-                accept=".csv,.tsv,.json,.txt"
+                accept=".csv,.tsv,.json,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.sqlite,.sqlite3,.db,.db3,.s3db,.sl3,.mdb,.accdb"
+                disabled={reading}
                 onChange={handleFileUpload}
                 className="hidden"
               />
@@ -153,6 +178,7 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
             value={rawText}
             onChange={(e) => {
               setRawText(e.target.value);
+              setTables([]);
               setDoneBanner(null);
             }}
             placeholder="الاسم,الرقم القومي,رقم الهاتف,أي عمود إضافي..."
@@ -161,8 +187,35 @@ export function ImportDatabaseView({ entities, onCommitImport }: ImportDatabaseV
         </label>
       </div>
 
+      {table && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-3">
+          <label className="block">
+            <span className="text-xs font-semibold text-slate-700 block mb-1">الورقة أو الجدول المطلوب استيراده</span>
+            <select
+              value={tableIndex}
+              onChange={(e) => {
+                setTableIndex(Number(e.target.value));
+                setSelectedKeys(null);
+              }}
+              className="w-full h-10 px-3 rounded-lg border border-slate-300 text-sm bg-white"
+            >
+              {tables.map((t, i) => (
+                <option key={t.name} value={i}>
+                  {t.name} ({t.totalRows} صف)
+                </option>
+              ))}
+            </select>
+          </label>
+          {tooManyRows && (
+            <p role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-semibold text-rose-800">
+              الجدول أكبر من حد الاستيراد ({MAX_IMPORT_ROWS} صف). ابحث فيه من «قواعد البيانات الضخمة» وأضف الصفوف المطلوبة فقط.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Auto-Detected Columns & Link Keys Selection */}
-      {parsed.headers.length > 0 && (
+      {parsed.headers.length > 0 && !tooManyRows && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>

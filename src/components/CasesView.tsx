@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Plus, Archive, Pencil, Clock, FileText } from 'lucide-react';
+import { Plus, Archive, Pencil, Clock, FileText, Printer } from 'lucide-react';
 import { CaseFile, Entity, WorkspacePreset, TimelineEvent } from '../types/schema';
 import { CASE_STATUS_LABELS, PRIORITY_LABELS, EVENT_TYPE_LABELS } from '../data/presets';
 import { formatDateAr, generateId } from '../utils/text';
@@ -14,6 +14,7 @@ interface CasesViewProps {
   onAddCase: () => void;
   onEditCase: (caseFile: CaseFile) => void;
   onArchiveCase: (caseFile: CaseFile, outcome: string) => void;
+  onOpenReport: (caseId: string) => void;
   onAddTimelineEvent: (caseId: string, event: TimelineEvent) => void;
   onSelectEntity: (entityId: string) => void;
 }
@@ -27,6 +28,7 @@ export function CasesView({
   onAddCase,
   onEditCase,
   onArchiveCase,
+  onOpenReport,
   onAddTimelineEvent,
   onSelectEntity,
 }: CasesViewProps) {
@@ -168,6 +170,14 @@ export function CasesView({
                 </div>
 
                 <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenReport(activeCase.id)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 border border-slate-300 rounded-lg hover:bg-slate-50"
+                  >
+                    <Printer size={13} />
+                    تقرير PDF
+                  </button>
                   <button
                     type="button"
                     onClick={() => onEditCase(activeCase)}
