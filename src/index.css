@@ -1,0 +1,184 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Cairo", system-ui, -apple-system, sans-serif;
+  --font-body: "Tajawal", "Cairo", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-navy-950: #0a1428;
+  --color-navy-900: #0f1f3d;
+  --color-navy-800: #172d54;
+  --color-navy-700: #223f72;
+  --color-gold-600: #9a732f;
+  --color-gold-500: #b48a3e;
+  --color-gold-400: #c8a256;
+  --color-gold-100: #f6eedd;
+  --color-canvas: #f8fafc;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-body);
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+
+  h1, h2, h3, h4, h5, h6, button, nav {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.dotted-canvas {
+  background-color: #f8fafc;
+  background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* Command-Center Dark Mode (Intelligence / Security Room) */
+html.dark {
+  background-color: #09111f;
+  color: #e2e8f0;
+  color-scheme: dark;
+}
+html.dark body {
+  background-color: #09111f;
+  color: #e2e8f0;
+}
+html.dark .dotted-canvas {
+  background-color: #0b1426;
+  background-image: radial-gradient(rgba(148, 163, 184, 0.22) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+html.dark .bg-white,
+html.dark .bg-white\/95,
+html.dark .bg-white\/96 {
+  background-color: #101c33 !important;
+}
+html.dark .bg-\[\#f8fafc\],
+html.dark .bg-\[\#f8fafc\]\/95 {
+  background-color: #09111f !important;
+}
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/80,
+html.dark .bg-slate-50\/70,
+html.dark .bg-slate-50\/96 {
+  background-color: #13223d !important;
+}
+html.dark .bg-slate-100,
+html.dark .bg-slate-200\/70 {
+  background-color: #162642 !important;
+}
+html.dark .border-slate-200,
+html.dark .border-slate-100,
+html.dark .border-slate-300,
+html.dark .divide-slate-200 > :not(:first-child),
+html.dark .divide-slate-100 > :not(:first-child) {
+  border-color: rgba(148, 163, 184, 0.2) !important;
+}
+html.dark .text-\[\#0f1f3d\],
+html.dark .text-slate-900,
+html.dark .text-slate-800 {
+  color: #f1f5f9 !important;
+}
+html.dark .text-slate-700,
+html.dark .text-slate-600 {
+  color: #cbd5e1 !important;
+}
+html.dark .text-slate-500,
+html.dark .text-slate-400 {
+  color: #94a3b8 !important;
+}
+html.dark input,
+html.dark select,
+html.dark textarea {
+  background-color: #0d182d;
+  color: #f1f5f9;
+  border-color: rgba(148, 163, 184, 0.28);
+}
+html.dark .hover\:bg-slate-50:hover,
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-slate-50\/70:hover,
+html.dark .hover\:bg-slate-50\/80:hover {
+  background-color: #182a4a !important;
+}
+html.dark ::-webkit-scrollbar-thumb {
+  background: #334155;
+}
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #475569;
+}
+
+/* Smooth crisp focus rings */
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #b48a3e;
+  outline-offset: 2px;
+}
+
+/* Subtle custom scrollbars for desktop workspace feel */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* Focus Mode & Print Report Styles */
+@keyframes focusFadeIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.focus-enter {
+  animation: focusFadeIn 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .focus-enter {
+    animation: none;
+  }
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  .print-container {
+    position: static !important;
+    overflow: visible !important;
+    height: auto !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+  }
+}
