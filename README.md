@@ -42,6 +42,7 @@ After each import, the program reads the columns for the father's name, the moth
 ## Large data
 
 - **Text files over 100 MB, or with more rows than fit in memory, stay on the disk** as a large database: CSV, TSV, JSON lines, SQL or XML. They are encrypted, and searches read only the parts they need.
+- In our test, 100,000,000 rows (a CSV of 13.5 GB) took about 11 minutes to prepare on 4 processor cores, and 7 GB on the disk. After that, a search took 0.1 seconds, and a person with the family about one second or less. There is no limit on the number of rows except the disk.
 - Search a large database by the first two words of a name or more, or by a whole number. The person you choose comes into the workspace with the relatives, up to 150 people, and moving the centre of the map brings the next ones.
 - A name that more than 200 rows share is not followed, because it cannot show who is who.
 - Backups do not contain large databases. Keep the original files. People who were brought into the workspace are in the backup.

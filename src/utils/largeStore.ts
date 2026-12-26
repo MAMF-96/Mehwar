@@ -365,7 +365,12 @@ async function build(
     return info;
   } catch (err) {
     workers.forEach((w) => w.worker.terminate());
-    await folder.removeEntry(id, { recursive: true }).catch(() => {}); // Else it goes at the next unlock.
+    // A stopped worker lets go of its files a moment later. What still stays goes at the next unlock.
+    for (let tries = 0; tries < 10; tries++) {
+      const removed = await folder.removeEntry(id, { recursive: true }).then(() => true, () => false);
+      if (removed) break;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
     throw err;
   } finally {
     signal.removeEventListener('abort', onAbort);
