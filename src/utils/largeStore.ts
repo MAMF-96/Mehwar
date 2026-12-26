@@ -237,7 +237,8 @@ export async function buildLargeStore(
   signal: AbortSignal
 ): Promise<LargeStoreInfo> {
   // Asks the browser never to clear this data by itself when the disk gets full.
-  await navigator.storage.persist();
+  // Not awaited: Firefox shows a question, and the import can go on without the answer.
+  void navigator.storage.persist();
   const id = crypto.randomUUID().replaceAll('-', '');
   return navigator.locks.request(manifestLabel(id), () => build(file, key, onProgress, signal, id));
 }
@@ -250,7 +251,7 @@ async function build(
   id: string
 ): Promise<LargeStoreInfo> {
   const folder = await largeFolder();
-  const store = await folder.getDirectoryHandle(id, { create: true });
+  await folder.getDirectoryHandle(id, { create: true });
   const ext = getFileExt(file.name);
   const delimited = DELIMITED.has(ext);
   const workers: Array<{ worker: Worker; waiting: number; rows: number; segments?: SegmentInfo[] }> = [];
@@ -270,7 +271,9 @@ async function build(
 
   const start = (settings: { headers?: string[]; delimiter?: string }) => {
     // Other formats keep their state from one row to the next, so one worker reads them.
-    const count = settings.headers ? Math.min(6, Math.max(1, (navigator.hardwareConcurrency || 2) - 1)) : 1;
+    // Each worker needs about 250 MB. Only Chromium browsers tell how much memory there is.
+    const { hardwareConcurrency = 2, deviceMemory = 4 } = navigator as Navigator & { deviceMemory?: number };
+    const count = settings.headers ? Math.min(6, Math.max(1, Math.min(hardwareConcurrency - 1, Math.floor(deviceMemory / 1.5)))) : 1;
     for (let i = 0; i < count; i++) {
       const worker = new Worker(new URL('../workers/largeStore.worker.ts', import.meta.url), { type: 'module' });
       const state: (typeof workers)[number] = { worker, waiting: 0, rows: 0 };
@@ -279,7 +282,7 @@ async function build(
           state.waiting--;
           state.rows = data.rows;
         } else if (data.type === 'done') state.segments = data.segments;
-        else failure ??= new Error(data.error);
+        else if (data.type === 'error') failure ??= new Error(data.error);
         wake();
       };
       worker.onerror = (e) => {
@@ -359,9 +362,16 @@ async function build(
     };
     if (info.rows === 0) throw new Error('لا توجد صفوف في الملف');
     // Written last: without it the import never happened.
-    const writable = await (await store.getFileHandle(MANIFEST, { create: true })).createWritable();
-    await writable.write(await sealBytes(key, new TextEncoder().encode(JSON.stringify(info)), manifestLabel(id)));
-    await writable.close();
+    // A worker writes it, because pages cannot write files in Safari.
+    let sealed = false;
+    workers[0].worker.onmessage = ({ data }: MessageEvent<BuildReply>) => {
+      if (data.type === 'error') failure ??= new Error(data.error);
+      else if (data.type === 'sealed') sealed = true;
+      wake();
+    };
+    const bytes = await sealBytes(key, new TextEncoder().encode(JSON.stringify(info)), manifestLabel(id));
+    workers[0].worker.postMessage({ type: 'manifest', name: MANIFEST, bytes } satisfies BuildMessage);
+    await until(() => sealed);
     return info;
   } catch (err) {
     workers.forEach((w) => w.worker.terminate());

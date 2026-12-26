@@ -9,7 +9,7 @@ import {
   isDefaultLinkKey,
 } from '../utils/parser';
 import { useAsync } from '../utils/useAsync';
-import { ImportTable, readImportTables } from '../utils/bigDbFormats';
+import { acceptFiles, ImportTable, readImportTables } from '../utils/bigDbFormats';
 import { splitMarriages } from '../utils/family';
 import { fieldKind } from '../utils/fields';
 import { BuildProgress, canBeLargeStore, LargeStoreInfo } from '../utils/largeStore';
@@ -188,7 +188,7 @@ export function ImportDatabaseView({
               {reading ? 'جارٍ قراءة الملف...' : 'اختر ملف Excel أو SQLite أو Access أو CSV أو JSON'}
               <input
                 type="file"
-                accept=".csv,.tsv,.psv,.json,.jsonl,.ndjson,.sql,.xml,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.sqlite,.sqlite3,.db,.db3,.s3db,.sl3,.mdb,.accdb"
+                accept={acceptFiles('.csv,.tsv,.psv,.json,.jsonl,.ndjson,.sql,.xml,.txt,.xlsx,.xls,.xlsm,.xlsb,.ods,.sqlite,.sqlite3,.db,.db3,.s3db,.sl3,.mdb,.accdb')}
                 disabled={reading || building !== null}
                 onChange={handleFileUpload}
                 className="hidden"

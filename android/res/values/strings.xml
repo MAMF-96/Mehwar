@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="name">مِحور</string>
+    <string name="intro">مِحور يعمل على هذا الجهاز فقط، دون إنترنت. يُفتح داخل المتصفح.</string>
+    <string name="open">فتح مِحور</string>
+    <string name="choose">اختيار متصفح</string>
+    <string name="stop">إيقاف</string>
+    <string name="advice">استخدم المتصفح نفسه في كل مرة: البيانات محفوظة ومشفّرة داخله، ومسح بيانات المتصفح يحذفها. لا تستخدم وضع التصفح المتخفي. صدّر نسخة احتياطية باستمرار.</string>
+    <string name="no_browser">لا يوجد متصفح. ثبّت Chrome أو Firefox، ثم افتح http://localhost:3000</string>
+    <string name="port_used">تعذّر التشغيل: المنفذ 3000 يستخدمه تطبيق آخر. أغلقه ثم أعد المحاولة.</string>
+    <string name="running">مِحور يعمل</string>
+    <string name="channel">تشغيل مِحور</string>
+</resources>

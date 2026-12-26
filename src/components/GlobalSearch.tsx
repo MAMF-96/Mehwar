@@ -282,7 +282,7 @@ export function GlobalSearch({
       </div>
 
       {open && (
-        <div className="absolute top-full mt-2 start-0 end-0 bg-white border border-slate-200 rounded-xl shadow-xl shadow-slate-900/10 z-50 overflow-hidden">
+        <div className="fixed inset-x-2 top-16 sm:absolute sm:inset-x-0 sm:top-full mt-2 bg-white border border-slate-200 rounded-xl shadow-xl shadow-slate-900/10 z-50 overflow-hidden">
           {!query.trim() ? (
             <div className="p-3">
               <div className="flex items-center justify-between px-2 pb-2 mb-1 border-b border-slate-100">

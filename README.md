@@ -11,7 +11,7 @@ bun install
 bun run start
 ```
 
-**For a computer without internet**, run `bun run package` on a connected one. It makes one file that needs no installation. See [docs/offline-install.md](docs/offline-install.md).
+**For a computer without internet**, run `bun run package` on a connected one. It makes one file that needs no installation. `bun run package:android` makes an app for Android phones and tablets. See [docs/offline-install.md](docs/offline-install.md).
 
 Open <http://localhost:3000>. Always use this exact address: the browser ties the saved data to it.
 
@@ -45,6 +45,7 @@ After each import, the program reads the columns for the father's name, the moth
 - In our test, 100,000,000 rows (a CSV of 13.5 GB) took about 11 minutes to prepare on 4 processor cores, and 7 GB on the disk. After that, a search took 0.1 seconds, and a person with the family about one second or less. There is no limit on the number of rows except the disk.
 - Search a large database by the first two words of a name or more, or by a whole number. The person you choose comes into the workspace with the relatives, up to 150 people, and moving the centre of the map brings the next ones.
 - A name that more than 200 rows share is not followed, because it cannot show who is who.
+- A phone has less memory and disk than a computer. Prepare the largest files on a computer.
 - Backups do not contain large databases. Keep the original files. People who were brought into the workspace are in the backup.
 - Save large Excel, SQLite and Access tables as CSV first: those formats are opened as a whole, in memory.
 

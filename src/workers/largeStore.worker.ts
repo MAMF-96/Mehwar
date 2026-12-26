@@ -9,10 +9,13 @@ export type BuildMessage =
   | { type: 'start'; key: CryptoKey; folder: string; name: string; ext: string; headers?: string[]; delimiter?: string }
   /** Whole records, one per line or, when lines can be inside a record, divided by ROW_END. Without headers: any text. */
   | { type: 'text'; text: string; divider: string }
-  | { type: 'end' };
+  | { type: 'end' }
+  /** The last file, after the page has joined what all workers made */
+  | { type: 'manifest'; name: string; bytes: Uint8Array<ArrayBuffer> };
 
 export type BuildReply =
   | { type: 'read'; rows: number }
+  | { type: 'sealed' }
   | { type: 'done'; segments: SegmentInfo[] }
   | { type: 'error'; error: string };
 
@@ -49,10 +52,19 @@ function setHeaders(names: string[]) {
   positions = new Map(names.map((h, i) => [h, i]));
 }
 
+async function createFile(name: string): Promise<SyncFile> {
+  const handle = await folder.getFileHandle(name, { create: true });
+  return (handle as unknown as { createSyncAccessHandle(): Promise<SyncFile> }).createSyncAccessHandle();
+}
+
+// A full disk writes less than asked, and that must not pass as a good file.
+function writeAll(to: SyncFile, bytes: Uint8Array, at: number): void {
+  if (to.write(bytes, { at }) !== bytes.length) throw new Error(DISK_FULL);
+}
+
 async function openSegment(): Promise<void> {
   const name = `${job.name}-${segments.length}`;
-  const handle = await folder.getFileHandle(name, { create: true });
-  const sync = await (handle as unknown as { createSyncAccessHandle(): Promise<SyncFile> }).createSyncAccessHandle();
+  const sync = await createFile(name);
   file = sync;
   let at = 0;
   buffer ??= new Float64Array(2 ** 24);
@@ -60,8 +72,7 @@ async function openSegment(): Promise<void> {
     job.key,
     `${job.folder}/${name}`,
     (bytes) => {
-      // A full disk writes less than asked, and that must not pass as a good file.
-      if (sync.write(bytes, { at }) !== bytes.length) throw new Error(DISK_FULL);
+      writeAll(sync, bytes, at);
       at += bytes.length;
     },
     buffer
@@ -118,6 +129,14 @@ async function handle(msg: BuildMessage): Promise<void> {
     }
     const root = await navigator.storage.getDirectory();
     folder = await (await root.getDirectoryHandle('large')).getDirectoryHandle(msg.folder);
+    return;
+  }
+  if (msg.type === 'manifest') {
+    const manifest = await createFile(msg.name);
+    writeAll(manifest, msg.bytes, 0);
+    manifest.flush();
+    manifest.close();
+    ctx.postMessage({ type: 'sealed' });
     return;
   }
   if (msg.type === 'text') {

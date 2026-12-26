@@ -802,6 +802,33 @@ export function RelationshipMap({
     return () => el?.removeEventListener('wheel', onWheel);
   }, []);
 
+  // Two fingers zoom. Everything is measured from where they started, so no move is counted twice.
+  const fingers = useRef(new Map<number, { x: number; y: number }>());
+  const pinchStart = useRef<{ distance: number; zoom: number; worldX: number; worldY: number } | null>(null);
+  const readPinch = () => {
+    const [a, b] = [...fingers.current.values()];
+    const rect = viewportRef.current!.getBoundingClientRect();
+    return {
+      distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
+      x: (a.x + b.x) / 2 - rect.left,
+      y: (a.y + b.y) / 2 - rect.top,
+    };
+  };
+
+  const handleFingerDown = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'touch') return;
+    if (e.isPrimary) fingers.current.clear(); // A finger that was lifted outside the page
+    fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (fingers.current.size !== 2) return;
+    const { distance, x, y } = readPinch();
+    pinchStart.current = { distance, zoom, worldX: (x - pan.x) / zoom, worldY: (y - pan.y) / zoom };
+    e.stopPropagation();
+    movedRef.current = true; // Lifting the fingers over a card must not open it.
+    setIsPanning(true);
+    setPanStart(null);
+    setDragState(null);
+  };
+
   const handlePointerDownCanvas = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest('[data-node-card]')) return;
     setIsPanning(true);
@@ -810,6 +837,16 @@ export function RelationshipMap({
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
+    if (fingers.current.has(e.pointerId)) fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const start = pinchStart.current;
+    if (start) {
+      if (fingers.current.size !== 2) return;
+      const { distance, x, y } = readPinch();
+      const nextZoom = Math.min(2.1, Math.max(0.34, (start.zoom * distance) / start.distance));
+      setZoom(nextZoom);
+      setPan({ x: x - start.worldX * nextZoom, y: y - start.worldY * nextZoom });
+      return;
+    }
     if (dragState) {
       const dx = (e.clientX - dragState.startX) / zoom;
       const dy = (e.clientY - dragState.startY) / zoom;
@@ -833,7 +870,9 @@ export function RelationshipMap({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent) => {
+    fingers.current.delete(e.pointerId);
+    if (fingers.current.size === 0) pinchStart.current = null;
     if (dragState && movedRef.current) {
       if (centered) setMoved({ scope: scopeKey, pos: new Map(movedPos).set(dragState.id, dragState.pos) });
       else onUpdateNodePos(dragState.id, layoutMode, dragState.pos);
@@ -1021,7 +1060,7 @@ export function RelationshipMap({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-112px)] min-h-[560px] bg-white rounded-2xl border border-slate-200 overflow-hidden">
+    <div className="flex flex-col lg:h-[calc(100vh-112px)] min-h-[560px] bg-white rounded-2xl border border-slate-200 overflow-hidden">
       {/* Clean Single-Mode Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 bg-white z-20">
         <div className="flex items-center gap-3 min-w-0 flex-wrap">
@@ -1233,11 +1272,12 @@ export function RelationshipMap({
       {/* Unified Spatial Canvas */}
       <div
         ref={viewportRef}
+        onPointerDownCapture={handleFingerDown}
         onPointerDown={handlePointerDownCanvas}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        className={`relative flex-1 overflow-hidden dotted-canvas select-none ${
+        className={`relative flex-1 min-h-[70vh] lg:min-h-0 overflow-hidden touch-none dotted-canvas select-none ${
           isPanning ? 'cursor-grabbing' : 'cursor-grab'
         }`}
         dir="ltr"

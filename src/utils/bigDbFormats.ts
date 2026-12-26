@@ -46,6 +46,10 @@ const EXT_TO_FORMAT: Record<string, FormatInfo> = {
 
 export const SUPPORTED_EXTENSIONS = new Set(Object.keys(EXT_TO_FORMAT));
 
+/** Android greys out files whose extension it does not know, such as .accdb, so there every file can be chosen. */
+export const acceptFiles = (extensions: string): string | undefined =>
+  /Android/.test(navigator.userAgent) ? undefined : extensions;
+
 export const FILE_INPUT_ACCEPT = Object.keys(EXT_TO_FORMAT)
   .map((ext) => `.${ext}`)
   .join(',');

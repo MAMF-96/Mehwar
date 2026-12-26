@@ -3,6 +3,7 @@ import { Download, Upload, Sliders, KeyRound, FilePlus } from 'lucide-react';
 import { AppState, WorkspacePreset } from '../types/schema';
 import { passwordProblem } from '../utils/auth';
 import { normalizeState } from '../utils/migrate';
+import { acceptFiles } from '../utils/bigDbFormats';
 import { VaultSession } from '../utils/session';
 import { openBackup, readBackupRecord, VaultRecord, WrongPasswordError } from '../utils/vault';
 import { ConfirmDialog, Dialog } from './Dialog';
@@ -247,7 +248,7 @@ export function SettingsView({
           <label className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-[#0f1f3d] bg-white border border-slate-300 hover:bg-slate-50 rounded-lg cursor-pointer">
             <Upload size={15} />
             استيراد / استعادة نسخة
-            <input type="file" accept=".json" onChange={handleImport} className="hidden" />
+            <input type="file" accept={acceptFiles('.json')} onChange={handleImport} className="hidden" />
           </label>
 
           <button

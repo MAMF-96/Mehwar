@@ -12,6 +12,7 @@
     "lint": "oxlint --deny-warnings src tests scripts",
     "test": "bun test",
     "package": "bun scripts/package.ts",
+    "package:android": "bun scripts/package-android.ts",
     "check": "bun run typecheck && bun run lint && bun test && bun run build"
   },
   "dependencies": {

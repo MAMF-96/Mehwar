@@ -1,5 +1,5 @@
 // Makes the files for computers without internet. Run it once on a connected computer: `bun run package`.
-import { cpSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { $, build, Glob, type Build } from 'bun';
 
 const TARGETS: Array<[target: Build.CompileTarget, file: string]> = [
@@ -9,7 +9,6 @@ const TARGETS: Array<[target: Build.CompileTarget, file: string]> = [
 ];
 
 await $`bun run build`;
-rmSync('build/offline', { recursive: true, force: true });
 mkdirSync('build/offline', { recursive: true });
 
 const paths = [...new Glob('**/*').scanSync('dist')].map((p) => p.replaceAll('\\', '/'));

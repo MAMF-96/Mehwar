@@ -37,6 +37,7 @@ import {
 import {
   FILE_INPUT_ACCEPT,
   getFormatInfo,
+  acceptFiles,
 } from '../utils/bigDbFormats';
 import { csvCell } from '../utils/csv';
 import { fieldKind } from '../utils/fields';
@@ -317,7 +318,7 @@ export function BigDbSearchView({
         ref={fileInputRef}
         type="file"
         multiple
-        accept={FILE_INPUT_ACCEPT}
+        accept={acceptFiles(FILE_INPUT_ACCEPT)}
         onChange={handleFilesSelected}
         className="hidden"
       />
