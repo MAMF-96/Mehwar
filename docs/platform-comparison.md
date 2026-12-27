@@ -83,7 +83,7 @@ Cases ──archive──> read-only snapshot ──> deep search
 | Requirement | State | Where it lives |
 |---|---|---|
 | Single flexible Custom Mode | Done. The program finds the main and secondary fields in the data itself | `utils/mainFields.ts`, `OnboardingWizard`, `SettingsView` |
-| Schema-less import and auto-linking | Done for CSV, JSON, Excel, SQLite and Access, up to 1,000,000 rows per table (200,000 per Excel sheet). Larger text files stay on the disk as an encrypted, indexed database (tested with 100,000,000 rows). Parents, children and partners are linked from the name columns | `utils/parser.ts`, `utils/bigDbFormats.ts`, `utils/autoLinker.ts` |
+| Schema-less import and auto-linking | Done for CSV, JSON, Excel, SQLite and Access, up to 1,000,000 rows per table (200,000 per Excel sheet). Larger text files stay on the disk as an encrypted, indexed database (tested with 1,000,000,000 rows of three columns). Parents, children and partners are linked from the name columns | `utils/parser.ts`, `utils/bigDbFormats.ts`, `utils/autoLinker.ts` |
 | Interactive map and tree | Done. Tested with 1,000,000 people; it draws at most 150 at a time, around a chosen person, with a choice of family levels | `RelationshipMap` |
 | Focus Mode: photo left in Arabic, right in English, details 75% | Done | `FocusDetailView` |
 | Full case archive | Done. Reopening a case keeps its snapshot | `ArchiveVaultView` |
