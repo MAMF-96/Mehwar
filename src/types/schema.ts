@@ -155,6 +155,7 @@ export interface WorkspacePreset {
 }
 
 export type AppView =
+  | 'home'
   | 'dashboard'
   | 'map'
   | 'cases'

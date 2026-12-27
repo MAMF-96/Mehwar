@@ -358,11 +358,12 @@ export interface BuildProgress {
   /** 0 to 1 */
   part: number;
   rows: number;
+  /** Disk space for the whole import, as far as known. Browsers do not tell how much is free. */
+  needs: number;
 }
 
 /** Share of the work that is done when the file has been read. The rest is the merge of the index. */
 const READING = 0.8;
-const gigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 const READ_BYTES = 4 * 1024 * 1024;
 /** Chunks that wait at one worker: enough to keep it busy, few enough to stay small in memory. */
 const MAX_WAITING = 2;
@@ -406,8 +407,7 @@ async function build(
   let failure: Error | undefined;
   let wake = () => {};
   const sum = (of: (w: BuildWorker) => number) => workers.reduce((n, w) => n + of(w), 0);
-  const { quota = Infinity, usage = 0 } = await navigator.storage.estimate();
-  const free = quota - usage;
+  const needs = () => sum((w) => w.bytes);
   const changed = () => new Promise<void>((resolve) => (wake = resolve));
   const until = async (ready: () => boolean) => {
     for (;;) {
@@ -500,11 +500,7 @@ async function build(
         } else await send(text, '\n');
       }
       const read = Math.min(1, (at + READ_BYTES) / file.size);
-      const needed = sum((w) => w.bytes) / read;
-      if (needed > free) {
-        throw new Error(`تحتاج القاعدة نحو ${gigabytes(needed)} والمتاح للمتصفح ${gigabytes(free)}. فرّغ مساحة على القرص أو قسّم الملف`);
-      }
-      onProgress({ part: read * READING, rows: sum((w) => w.rows) });
+      onProgress({ part: read * READING, rows: sum((w) => w.rows), needs: needs() / read });
     }
     assembler?.end();
     await sendRecords();
@@ -521,7 +517,7 @@ async function build(
       worker.postMessage({ type: 'merge', runs, from, to } satisfies BuildMessage);
     });
     await until(() => {
-      onProgress({ part: READING + (1 - READING) * (sum((w) => w.parts) / parts), rows });
+      onProgress({ part: READING + (1 - READING) * (sum((w) => w.parts) / parts), rows, needs: needs() });
       return workers.every((w) => w.index);
     });
     const index = workers.map((w) => w.index!);

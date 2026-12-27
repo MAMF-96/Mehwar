@@ -1,13 +1,12 @@
 import { useState, FormEvent } from 'react';
-import { Plus, Trash2, CheckCircle2, Sliders, Star, Layers } from 'lucide-react';
+import { Plus, Trash2, CheckCircle2, Sliders } from 'lucide-react';
 import { WorkspacePreset, WorkspaceCustomField } from '../types/schema';
-import { CORE_IDENTIFIER_OPTIONS } from '../data/presets';
 import { generateId } from '../utils/text';
 
 interface OnboardingWizardProps {
   initialPreset: WorkspacePreset;
   onComplete: (configuredPreset: WorkspacePreset) => void;
-  onCancel?: () => void;
+  onCancel: () => void;
 }
 
 export function OnboardingWizard({
@@ -17,30 +16,10 @@ export function OnboardingWizard({
 }: OnboardingWizardProps) {
   const [name, setName] = useState(initialPreset.name);
   const [labels, setLabels] = useState(initialPreset.labels);
-  const [primaryIdentifiers, setPrimaryIdentifiers] = useState<string[]>(
-    initialPreset.primaryIdentifiers || ['phones', 'nationalId']
-  );
   const [customFields, setCustomFields] = useState<WorkspaceCustomField[]>(
-    initialPreset.customFields.map((f) => ({
-      ...f,
-      isPrimary: f.isPrimary ?? true,
-    }))
+    initialPreset.customFields
   );
   const [newFieldLabel, setNewFieldLabel] = useState('');
-  const [newFieldPrimary, setNewFieldPrimary] = useState(true);
-
-  const toggleCorePrimary = (key: string) => {
-    setPrimaryIdentifiers((prev) =>
-      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
-    );
-  };
-
-  const toggleCustomPrimary = (key: string) => {
-    setCustomFields((prev) =>
-      prev.map((f) => (f.key === key ? { ...f, isPrimary: !f.isPrimary } : f))
-    );
-  };
-
   const handleAddField = () => {
     const trimmed = newFieldLabel.trim();
     if (!trimmed) return;
@@ -50,7 +29,6 @@ export function OnboardingWizard({
         key: generateId('field'),
         label: trimmed,
         placeholder: `أدخل ${trimmed}`,
-        isPrimary: newFieldPrimary,
       },
     ]);
     setNewFieldLabel('');
@@ -64,17 +42,9 @@ export function OnboardingWizard({
       name: name.trim() || 'مساحة العمل المخصصة',
       shortName: 'مخصص',
       labels,
-      primaryIdentifiers,
       customFields: customFields.filter((f) => f.label.trim()),
     });
   };
-
-  const primaryCount =
-    primaryIdentifiers.length + customFields.filter((f) => f.isPrimary).length;
-  const secondaryCount =
-    CORE_IDENTIFIER_OPTIONS.length -
-    primaryIdentifiers.length +
-    customFields.filter((f) => !f.isPrimary).length;
 
   return (
     <div dir="rtl" className="min-h-screen bg-[#f8fafc] py-8 px-4 flex flex-col">
@@ -84,25 +54,14 @@ export function OnboardingWizard({
           <div>
             <div className="flex items-center gap-2 text-xs font-bold text-[#9a732f] mb-1">
               <Sliders size={14} />
-              <span>إعداد التشغيل الأول — الوضع المخصص</span>
+              <span>الإعدادات</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-[#0f1f3d]">
-              حدد بياناتك الرئيسية والفرعية
+              المسميات والحقول الإضافية
             </h1>
             <p className="text-sm text-slate-600 mt-1">
-              البيانات التي تختارها كـ <strong>«رئيسية»</strong> تظهر أولاً في كل بطاقة ونموذج إدخال، وباقي الحقول تُعرض تلقائياً بشكل <strong>«فرعي»</strong> منظم.
+              سمِّ الأقسام كما تريد، وأضف حقولاً ليست في بياناتك المستوردة. يحدد البرنامج الحقول الرئيسية والفرعية من بياناتك.
             </p>
-          </div>
-          <div className="flex items-center gap-3 text-xs font-bold tabular-nums">
-            <span className="flex items-center gap-1.5 text-[#9a732f]">
-              <Star size={13} />
-              {primaryCount} رئيسي
-            </span>
-            <span className="text-slate-300">|</span>
-            <span className="flex items-center gap-1.5 text-slate-600">
-              <Layers size={13} />
-              {secondaryCount} فرعي
-            </span>
           </div>
         </header>
 
@@ -168,63 +127,12 @@ export function OnboardingWizard({
             </div>
           </section>
 
-          {/* 2. Core Identifiers: Primary vs Secondary */}
+          {/* 2. Custom Fields Manager */}
           <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
             <div>
-              <h2 className="text-base font-bold text-[#0f1f3d]">2. البيانات الأساسية (رئيسي / فرعي)</h2>
+              <h2 className="text-base font-bold text-[#0f1f3d]">2. الحقول الإضافية</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                اختر أي الحقول الأساسية تظهر مباشرة في الواجهة الرئيسية وأيها يظهر في قسم البيانات الفرعية.
-              </p>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {CORE_IDENTIFIER_OPTIONS.map((opt) => {
-                const isPrimary = primaryIdentifiers.includes(opt.key);
-                return (
-                  <div
-                    key={opt.key}
-                    className={`flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border transition-colors ${
-                      isPrimary
-                        ? 'border-[#b48a3e] bg-amber-50/40'
-                        : 'border-slate-200 bg-slate-50/60'
-                    }`}
-                  >
-                    <span className="text-sm font-semibold text-[#0f1f3d]">{opt.label}</span>
-                    <div className="flex items-center p-0.5 rounded-lg bg-white border border-slate-200 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => !isPrimary && toggleCorePrimary(opt.key)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                          isPrimary
-                            ? 'bg-[#0f1f3d] text-white'
-                            : 'text-slate-500 hover:text-slate-800'
-                        }`}
-                      >
-                        رئيسي
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => isPrimary && toggleCorePrimary(opt.key)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                          !isPrimary
-                            ? 'bg-slate-600 text-white'
-                            : 'text-slate-500 hover:text-slate-800'
-                        }`}
-                      >
-                        فرعي
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* 3. Custom Fields Manager */}
-          <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
-            <div>
-              <h2 className="text-base font-bold text-[#0f1f3d]">3. الحقول المخصصة الإضافية</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                أضف أي حقول خاصة بطبيعة عملك (مثل: رقم العضوية، القسم، التصنيف، الإحداثيات...) وحدد موقعها كـ رئيسي أو فرعي.
+                أضف أي حقول خاصة بطبيعة عملك (مثل: رقم العضوية، القسم، التصنيف، الإحداثيات...).
               </p>
             </div>
 
@@ -232,11 +140,7 @@ export function OnboardingWizard({
               {customFields.map((field) => (
                 <div
                   key={field.key}
-                  className={`flex flex-wrap items-center gap-2.5 px-3 py-2.5 rounded-xl border ${
-                    field.isPrimary
-                      ? 'border-[#b48a3e] bg-amber-50/40'
-                      : 'border-slate-200 bg-slate-50/60'
-                  }`}
+                  className="flex flex-wrap items-center gap-2.5 px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50/60"
                 >
                   <input
                     type="text"
@@ -250,30 +154,6 @@ export function OnboardingWizard({
                     }
                     className="flex-1 min-w-[160px] h-9 px-3 rounded-lg border border-slate-300 bg-white text-sm font-medium"
                   />
-                  <div className="flex items-center p-0.5 rounded-lg bg-white border border-slate-200 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => !field.isPrimary && toggleCustomPrimary(field.key)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                        field.isPrimary
-                          ? 'bg-[#0f1f3d] text-white'
-                          : 'text-slate-500 hover:text-slate-800'
-                      }`}
-                    >
-                      رئيسي
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => field.isPrimary && toggleCustomPrimary(field.key)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-colors ${
-                        !field.isPrimary
-                          ? 'bg-slate-600 text-white'
-                          : 'text-slate-500 hover:text-slate-800'
-                      }`}
-                    >
-                      فرعي
-                    </button>
-                  </div>
                   <button
                     type="button"
                     onClick={() =>
@@ -303,14 +183,6 @@ export function OnboardingWizard({
                 placeholder="اسم حقل جديد (مثال: رقم الملف / القسم / رقم المركبة)"
                 className="flex-1 min-w-[200px] h-10 px-3 rounded-lg border border-slate-300 text-sm"
               />
-              <select
-                value={newFieldPrimary ? 'primary' : 'secondary'}
-                onChange={(e) => setNewFieldPrimary(e.target.value === 'primary')}
-                className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
-              >
-                <option value="primary">رئيسي</option>
-                <option value="secondary">فرعي</option>
-              </select>
               <button
                 type="button"
                 onClick={handleAddField}
@@ -324,21 +196,19 @@ export function OnboardingWizard({
 
           {/* Footer CTA */}
           <div className="flex flex-wrap items-center justify-end gap-3 pb-6">
-            {onCancel && (
-              <button
-                type="button"
-                onClick={onCancel}
-                className="px-5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700"
-              >
-                إلغاء
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onCancel}
+              className="px-5 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-sm font-semibold text-slate-700"
+            >
+              إلغاء
+            </button>
             <button
               type="submit"
               className="flex items-center gap-2 px-7 py-2.5 rounded-xl bg-[#0f1f3d] hover:bg-[#172d54] text-white text-sm font-bold shadow-md transition-colors"
             >
               <CheckCircle2 size={17} className="text-[#c8a256]" />
-              حفظ الإعدادات وبدء العمل
+              حفظ
             </button>
           </div>
         </form>

@@ -8,6 +8,8 @@ import { useLargePeople } from '../utils/useLargePeople';
 import { Avatar } from './Avatar';
 
 interface GlobalSearchProps {
+  /** The large box of the first page, with the results below it instead of on top of the page */
+  home?: boolean;
   index: PeopleIndex;
   cases: CaseFile[];
   archivedSnapshots: ArchivedSnapshot[];
@@ -108,6 +110,7 @@ function whereFound(entity: Entity, query: string, preset?: WorkspacePreset): { 
 }
 
 export function GlobalSearch({
+  home = false,
   index,
   cases,
   archivedSnapshots,
@@ -254,12 +257,13 @@ export function GlobalSearch({
     .slice(0, 6);
 
   return (
-    <div ref={containerRef} className="relative flex-1 max-w-xl">
+    <div ref={containerRef} className={home ? 'relative' : 'relative flex-1 max-w-xl'}>
       <div className="relative flex items-center">
         <Search size={16} className="absolute start-3.5 text-slate-400 pointer-events-none" />
         <input
           ref={inputRef}
           type="text"
+          autoFocus={home}
           value={query}
           onFocus={() => setOpen(true)}
           aria-label="البحث العميق"
@@ -272,8 +276,8 @@ export function GlobalSearch({
               commitSearch(query, totalCount);
             }
           }}
-          placeholder="بحث عميق في جميع حقول القاعدة: الأسماء، الهواتف، الجوازات، الحقول المخصصة، الأرشيف..."
-          className="w-full h-10 ps-10 pe-9 rounded-lg border border-slate-200 bg-slate-50/80 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#b48a3e] transition-colors"
+          placeholder={home ? 'اسم أو رقم أو أي كلمة من بياناتك' : 'بحث في جميع الحقول والأرشيف...'}
+          className={`w-full ps-10 pe-9 border border-slate-200 ${home ? 'h-14 rounded-2xl bg-white text-base shadow-md' : 'h-10 rounded-lg bg-slate-50/80 text-sm'} text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#b48a3e] transition-colors`}
         />
         {query && (
           <button
@@ -290,8 +294,12 @@ export function GlobalSearch({
         )}
       </div>
 
-      {open && (
-        <div className="fixed inset-x-2 top-16 sm:absolute sm:inset-x-0 sm:top-full mt-2 bg-white border border-slate-200 rounded-xl shadow-xl shadow-slate-900/10 z-50 overflow-hidden">
+      {(home ? query.trim() || recentHistory.length > 0 : open) && (
+        <div
+          className={`mt-2 bg-white border border-slate-200 rounded-xl overflow-hidden ${
+            home ? '' : 'fixed inset-x-2 top-16 sm:absolute sm:inset-x-0 sm:top-full shadow-xl shadow-slate-900/10 z-50'
+          }`}
+        >
           {!query.trim() ? (
             <div className="p-3">
               <div className="flex items-center justify-between px-2 pb-2 mb-1 border-b border-slate-100">
@@ -384,7 +392,7 @@ export function GlobalSearch({
                 </button>
               </div>
 
-              <div className="max-h-80 overflow-y-auto p-2">
+              <div className={`p-2 ${home ? '' : 'max-h-80 overflow-y-auto'}`}>
                 {!(done && largeDone) && totalCount === 0 ? (
                   <p className="py-10 text-center text-sm text-slate-500">جارٍ البحث...</p>
                 ) : totalCount === 0 ? (

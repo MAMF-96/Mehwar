@@ -43,6 +43,9 @@ export function LargeStoresPanel({ stores, unreadable, building, onCancel, onDel
             </button>
           </div>
           <progress value={building.part} max={1} className="w-full h-2" aria-label="تقدم التجهيز" />
+          {building.needs > 1e9 && (
+            <p className="text-xs text-slate-600">يحتاج التجهيز نحو {gigabytes(building.needs)} من القرص. تأكد أنها متاحة.</p>
+          )}
           <p className="text-xs text-slate-600">أبقِ هذه الصفحة مفتوحة. القفل التلقائي متوقف حتى ينتهي التجهيز.</p>
         </div>
       )}

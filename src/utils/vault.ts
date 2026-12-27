@@ -10,6 +10,7 @@
  */
 import { AppState, Entity, RelationEdge, WorkspacePreset } from '../types/schema';
 import { DEFAULT_CUSTOM_PRESET } from '../data/presets';
+import { mainFields } from './mainFields';
 import { createChunker } from './chunks';
 import { normalizeEntities, normalizeRelations, normalizeState } from './migrate';
 import { createPauser } from './slice';
@@ -152,7 +153,8 @@ export async function sealState(
       ...record,
       state: await encrypt(keys.dataKey, encodeJson({ ...rest, pieces })),
       publicInfo: {
-        customPreset: state.customPreset,
+        // The entry form is open before the vault is, so the choice of main fields is stored with it.
+        customPreset: mainFields(entities, state.customPreset).preset,
         darkMode: Boolean(state.darkMode),
         nextRefNumber: state.nextRefNumber,
       },

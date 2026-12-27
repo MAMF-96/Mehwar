@@ -36,6 +36,8 @@ interface FocusDetailViewProps {
   cases: CaseFile[];
   archivedSnapshots: ArchivedSnapshot[];
   preset: WorkspacePreset;
+  /** Imported columns that count as main data */
+  mainColumns: string[];
   isArchivedSnapshotView?: boolean;
   onClose: () => void;
   onEdit: (entity: Entity) => void;
@@ -54,6 +56,7 @@ export function FocusDetailView({
   cases,
   archivedSnapshots,
   preset,
+  mainColumns,
   isArchivedSnapshotView = false,
   onClose,
   onEdit,
@@ -337,7 +340,7 @@ export function FocusDetailView({
               )}
             </header>
 
-            {/* PRIMARY DATA SECTION (user-configured in Onboarding / Settings) */}
+            {/* Main data: see mainFields.ts */}
             <section>
               <h2 className="text-sm font-bold text-[#9a732f] pb-2 mb-4 border-b border-slate-200">
                 {isLtr ? 'Primary Data' : 'البيانات الرئيسية'}
@@ -413,6 +416,16 @@ export function FocusDetailView({
                       </div>
                     );
                   })}
+                {mainColumns.map((column) => {
+                  const val = entity.dynamicRecords.map((r) => r.fields[column]).find(Boolean);
+                  if (!val) return null;
+                  return (
+                    <div key={column} className="bg-white rounded-xl border border-slate-200 p-4">
+                      <div className="text-xs text-slate-500 mb-1">{column}</div>
+                      {renderClickableValue(String(val))}
+                    </div>
+                  );
+                })}
               </div>
             </section>
 

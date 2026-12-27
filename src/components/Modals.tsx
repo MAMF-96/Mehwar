@@ -332,12 +332,7 @@ export function EntityModal({ entity, preset, onSave, onClose }: EntityModalProp
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {preset.customFields.map((field) => (
                 <label key={field.key} className="block">
-                  <span className="text-xs text-slate-600 flex items-center justify-between mb-1">
-                    <span>{field.label}</span>
-                    <span className={`text-[10px] font-semibold ${field.isPrimary === false ? 'text-slate-400' : 'text-[#9a732f]'}`}>
-                      {field.isPrimary === false ? 'فرعي' : 'رئيسي'}
-                    </span>
-                  </span>
+                  <span className="text-xs text-slate-600 block mb-1">{field.label}</span>
                   {field.key === 'employmentStatus' ? (
                     <select
                       value={modeFields[field.key] || 'على رأس العمل'}

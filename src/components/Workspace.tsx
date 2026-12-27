@@ -8,7 +8,7 @@ import {
   Archive,
   Clock,
   Settings,
-  Sliders,
+  Search,
   Menu,
   X,
   ClipboardCheck,
@@ -51,6 +51,7 @@ import {
   listLargeStores,
   openLargePeople,
 } from '../utils/largeStore';
+import { mainFields } from '../utils/mainFields';
 import { LargePeopleAccess, LargePeopleContext } from '../utils/useLargePeople';
 import { GlobalSearch } from './GlobalSearch';
 import { DashboardView } from './DashboardView';
@@ -68,6 +69,7 @@ import { MergeDialog, PathDialog } from './PeopleDialogs';
 import { TrashDialog } from './TrashDialog';
 import { CaseReport } from './CaseReport';
 import { ApprovalsView } from './ApprovalsView';
+import { HomeView } from './HomeView';
 import { OnboardingWizard } from './OnboardingWizard';
 import { BigDbSearchView } from './BigDbSearchView';
 
@@ -116,7 +118,7 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
   const [confirmLockUnsaved, setConfirmLockUnsaved] = useState(false);
   const [deletingEntity, setDeletingEntity] = useState<Entity | null>(null);
-  const [activeView, setActiveView] = useState<AppView>('map');
+  const [activeView, setActiveView] = useState<AppView>('home');
   const [mapView, setMapView] = useState<MapView>({ trail: [], kin: null });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [publishingPendingId, setPublishingPendingId] = useState<string | null>(null);
@@ -269,7 +271,6 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
     };
   }, [state.darkMode]);
 
-  const activePreset: WorkspacePreset = state.customPreset;
 
   const activeDomain: WorkspaceDomain = 'default';
 
@@ -280,6 +281,10 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
   const domainRelations = useMemo(
     () => inDomain(state.relations, activeDomain),
     [state.relations, activeDomain]
+  );
+  const { preset: activePreset, columns: mainColumns } = useMemo(
+    () => mainFields(domainEntities, state.customPreset),
+    [domainEntities, state.customPreset]
   );
   const index = useMemo(() => indexer(domainEntities, domainRelations), [indexer, domainEntities, domainRelations]);
   const latestIndex = useRef(index);
@@ -336,9 +341,7 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
       onboardingCompleted: true,
     }));
     setShowSetupWizard(false);
-    // Nothing to show until the user brings in data.
-    if (state.entities.length === 0) setActiveView('import');
-    showToast('تم حفظ البيانات الرئيسية والفرعية بنجاح.');
+    showToast('حُفظت المسميات والحقول.');
   };
 
   const handleSaveEntity = (saved: Entity) => {
@@ -508,7 +511,7 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
   const handleBuildLarge = async (file: File) => {
     const abort = new AbortController();
     buildAbort.current = abort;
-    setBuilding({ name: file.name, part: 0, rows: 0 });
+    setBuilding({ name: file.name, part: 0, rows: 0, needs: 0 });
     try {
       const store = await buildLargeStore(
         file,
@@ -882,6 +885,7 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
     icon: typeof LayoutDashboard;
     badge?: number;
   }> = [
+    { id: 'home', label: 'البحث', icon: Search },
     { id: 'dashboard', label: 'لوحة التحكم', icon: LayoutDashboard },
     { id: 'map', label: activePreset.labels.map, icon: Network },
     { id: 'cases', label: activePreset.labels.cases, icon: FolderOpen, badge: due.length },
@@ -950,29 +954,51 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
         })}
       </nav>
 
-      {/* Custom Primary/Secondary Fields Config Button */}
-      <div className="p-4 border-t border-white/10">
-        <button
-          type="button"
-          onClick={() => {
-            setShowSetupWizard(true);
-            setMobileMenuOpen(false);
-          }}
-          className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-[#b48a3e] hover:bg-[#9a732f] text-white text-xs font-bold transition-colors"
-        >
-          <Sliders size={14} />
-          البيانات الرئيسية والفرعية
-        </button>
-      </div>
     </div>
   );
 
-  if (!state.onboardingCompleted || showSetupWizard) {
+  const search = (
+    <GlobalSearch
+      home={activeView === 'home'}
+      index={index}
+      cases={domainCases}
+      archivedSnapshots={domainSnapshots}
+      searchHistory={state.searchHistory}
+      preset={activePreset}
+      onRecordSearch={handleRecordSearch}
+      onSelectEntity={async (id) => {
+        if (isLargeId(id) && !index.get(id)) await largeAccess.bring(id);
+        setFocusSnapshotContext(null);
+        setFocusEntityId(id);
+      }}
+      onSelectCase={(id) => {
+        setSelectedCaseId(id);
+        setActiveView('cases');
+      }}
+      onSelectArchive={(id) => {
+        setSelectedSnapshotId(id);
+        setActiveView('archive');
+      }}
+      onTogglePinHistory={(id) =>
+        setState((prev) => ({
+          ...prev,
+          searchHistory: prev.searchHistory.map((h) =>
+            h.id === id ? { ...h, pinned: !h.pinned } : h
+          ),
+        }))
+      }
+      onOpenFullHistory={() => setActiveView('history')}
+      externalQuery={externalSearchQuery}
+      onClearExternalQuery={() => setExternalSearchQuery(undefined)}
+    />
+  );
+
+  if (showSetupWizard) {
     return (
       <OnboardingWizard
         initialPreset={state.customPreset}
         onComplete={handleCompleteOnboarding}
-        onCancel={state.onboardingCompleted ? () => setShowSetupWizard(false) : undefined}
+        onCancel={() => setShowSetupWizard(false)}
       />
     );
   }
@@ -1010,38 +1036,7 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
               <Menu size={20} />
             </button>
 
-            <GlobalSearch
-              index={index}
-              cases={domainCases}
-              archivedSnapshots={domainSnapshots}
-              searchHistory={state.searchHistory}
-              preset={activePreset}
-              onRecordSearch={handleRecordSearch}
-              onSelectEntity={async (id) => {
-                if (isLargeId(id) && !index.get(id)) await largeAccess.bring(id);
-                setFocusSnapshotContext(null);
-                setFocusEntityId(id);
-              }}
-              onSelectCase={(id) => {
-                setSelectedCaseId(id);
-                setActiveView('cases');
-              }}
-              onSelectArchive={(id) => {
-                setSelectedSnapshotId(id);
-                setActiveView('archive');
-              }}
-              onTogglePinHistory={(id) =>
-                setState((prev) => ({
-                  ...prev,
-                  searchHistory: prev.searchHistory.map((h) =>
-                    h.id === id ? { ...h, pinned: !h.pinned } : h
-                  ),
-                }))
-              }
-              onOpenFullHistory={() => setActiveView('history')}
-              externalQuery={externalSearchQuery}
-              onClearExternalQuery={() => setExternalSearchQuery(undefined)}
-            />
+            {activeView !== 'home' && search}
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -1115,6 +1110,15 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
 
         {/* Active Workspace View */}
         <main className="flex-1 p-4 lg:p-6 max-w-[1440px] w-full mx-auto">
+          {activeView === 'home' && (
+            <HomeView
+              rows={domainEntities.length + largeStores.reduce((n, s) => n + (s.index ? s.rows : 0), 0)}
+              onImport={() => setActiveView('import')}
+            >
+              {search}
+            </HomeView>
+          )}
+
           {activeView === 'dashboard' && (
             <DashboardView
               state={scopedState}
@@ -1297,6 +1301,7 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
           cases={domainCases}
           archivedSnapshots={domainSnapshots}
           preset={activePreset}
+          mainColumns={mainColumns}
           onClose={() => setFocusEntityId(null)}
           onEdit={(ent) => setEditingEntity(ent)}
           onAddConnection={(sourceId) => setRelationModalSourceId(sourceId)}
@@ -1317,6 +1322,7 @@ export function Workspace({ session, initialState, indexer, notice, onLocked }: 
           cases={[focusSnapshotContext.snapshot.caseData]}
           archivedSnapshots={[focusSnapshotContext.snapshot]}
           preset={activePreset}
+          mainColumns={mainColumns}
           isArchivedSnapshotView={true}
           onClose={() => setFocusSnapshotContext(null)}
           onEdit={() => {}}

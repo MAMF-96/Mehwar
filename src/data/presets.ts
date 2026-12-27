@@ -19,7 +19,7 @@ export const DEFAULT_CUSTOM_PRESET: WorkspacePreset = {
   id: 'custom',
   name: 'مساحة العمل المخصصة',
   shortName: 'مخصص',
-  description: 'تحديد البيانات الرئيسية والفرعية وتسمية الحقول والعلاقات بحرية تامة وفق طبيعة عملك.',
+  description: 'يحدد البرنامج البيانات الرئيسية والفرعية من بياناتك نفسها.',
   primaryIdentifiers: ['phones', 'nationalId'],
   labels: {
     cases: 'الملفات',

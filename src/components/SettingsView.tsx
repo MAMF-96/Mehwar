@@ -274,7 +274,7 @@ export function SettingsView({
             onClick={onOpenSetupWizard}
             className="px-3 py-1.5 rounded-lg border border-[#b48a3e] text-[#9a732f] hover:bg-amber-50 text-xs font-bold"
           >
-            معالج اختيار البيانات الرئيسية والفرعية
+            كل المسميات والحقول الإضافية
           </button>
         </div>
 
