@@ -101,6 +101,8 @@ const texts = perChunk<Entity, Uint8Array>((chunk) =>
   new TextEncoder().encode(normalizeText(chunk.map((e) => searchableValues(e).join(FIELD_END)).join(PERSON_END)))
 );
 
+const containsAll = (text: string, words: string[]) => words.every((word) => text.includes(word));
+
 export class PeopleIndex {
   constructor(
     readonly entities: readonly Entity[],
@@ -167,12 +169,15 @@ export class PeopleIndex {
     }
   }
 
-  /** Everyone with a field that contains the text, in the order of the list. */
+  /** Everyone whose fields contain all the words, anywhere and in any order. In the order of the list. */
   async search(
     query: string,
     { type, max = Infinity, signal }: { type?: EntityType; max?: number; signal?: AbortSignal } = {}
   ): Promise<Entity[]> {
-    const needle = normalizeText(query);
+    // The longest word is the rarest, as a rule: the others are looked for only near it.
+    const [needle = '', ...others] = normalizeText(query)
+      .split(/\s+/)
+      .sort((a, b) => b.length - a.length);
     const found: Entity[] = [];
     const pause = createPauser(signal);
     const decoder = new TextDecoder();
@@ -186,7 +191,8 @@ export class PeopleIndex {
           person++;
           personEnd = text.indexOf(PERSON_END, personEnd + 1);
         }
-        if (!type || chunk[person].core.type === type) {
+        const all = others.length === 0 || containsAll(text.slice(text.lastIndexOf(PERSON_END, at) + 1, personEnd < 0 ? undefined : personEnd), others);
+        if (all && (!type || chunk[person].core.type === type)) {
           found.push(chunk[person]);
           if (found.length >= max) return found;
         }

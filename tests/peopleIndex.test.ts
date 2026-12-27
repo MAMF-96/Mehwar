@@ -52,6 +52,9 @@ test('search reads every field, forgives spelling, and stops when told to', asyn
   const found = async (q: string, options = {}) => (await index.search(q, options)).map((e) => e.core.id);
   expect(await found('احمد')).toEqual(['p30001']);
   expect(await found('مراقب')).toEqual(['p30001']);
+  expect(await found('احمد عام مراقب')).toEqual(['p30001']);
+  expect(await found('777 شخص 01001000777')).toEqual(['p777']);
+  expect(await found('احمد 01001000777')).toEqual([]);
   expect(await found('01001000777')).toEqual(['p777']);
   expect(await found('شخص', { max: 3 })).toEqual(['p0', 'p1', 'p2']);
   expect(await found('شخص', { type: 'company' })).toHaveLength(10_000);

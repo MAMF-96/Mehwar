@@ -1,33 +1,29 @@
 /**
- * One file of a large database: encrypted blocks of rows, then a sorted table that finds rows by
- * key. Only the small directory of a file is kept in memory, so the size of the data does not matter.
+ * One file of a large database: encrypted blocks of rows, then the rows of its common words.
+ * Only the small directory of a file is kept in memory, so the size of the data does not matter.
  */
-import { hashKey } from './peopleIndex';
-import { openBytes, sealBytes } from './vault';
+import { Bytes, COMMON, hashOf, lastAtMost, packSorted, readSealed, SealedFile, SLOTS, unpackSorted } from './termIndex';
 
-type Bytes = Uint8Array<ArrayBuffer>;
-
-/** Row number and key hash share one exact number: 32 bits of hash, 21 bits of row. */
-const ROWS = 2 ** 21;
-export const MAX_SEGMENT_ROWS = ROWS;
+/** The last slot is the mark of a common word. */
+export const MAX_SEGMENT_ROWS = SLOTS - 1;
 /** 128 MB while it is being sorted */
-const MAX_CELLS = 2 ** 24;
-const PAGE_CELLS = 8192;
+export const MAX_CELLS = 2 ** 24;
+/** A word in more rows of one segment than this keeps its rows in the segment. */
+const MAX_RARE = 256;
 /** Small, because each person that is looked up costs one block */
 const BLOCK_CHARS = 16 * 1024;
 export const CELL_END = '\u001f';
 export const ROW_END = '\u001e';
-
-const cellOf = (key: string) => Math.floor(hashKey(key) / 256) * ROWS;
 
 interface Directory {
   /** Where each block of rows starts, and one past the last */
   blocks: number[];
   /** Number of the first row in each block */
   firstRows: number[];
-  pages: number[];
-  /** First cell of each page of the table */
-  firstCells: number[];
+  /** Hashes of the common words, sorted */
+  common: number[];
+  /** Where the rows of each common word start, and one past the last */
+  commonAt: number[];
 }
 
 export interface SegmentInfo {
@@ -38,13 +34,10 @@ export interface SegmentInfo {
   size: number;
 }
 
-async function through(bytes: Bytes, stream: CompressionStream | DecompressionStream): Promise<Bytes> {
+export async function through(bytes: Bytes, stream: CompressionStream | DecompressionStream): Promise<Bytes> {
   return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 }
 
-const label = (file: string, at: number) => `${file}:${at}`;
-
-/** `write` appends. */
 export class SegmentWriter {
   rows = 0;
   private cells: Float64Array;
@@ -52,13 +45,10 @@ export class SegmentWriter {
   private text: string[] = [];
   private chars = 0;
   private waiting: string[] = [];
-  private at = 0;
-  private directory: Directory = { blocks: [], firstRows: [0], pages: [], firstCells: [] };
+  private directory: Directory = { blocks: [], firstRows: [0], common: [], commonAt: [] };
 
   constructor(
-    private key: CryptoKey,
-    private file: string,
-    private write: (bytes: Bytes) => void,
+    private file: SealedFile,
     /** Reused from one file to the next: 128 MB is slow to get again and again */
     buffer?: Float64Array
   ) {
@@ -70,8 +60,8 @@ export class SegmentWriter {
     return this.rows < MAX_SEGMENT_ROWS && this.cellCount + keys <= this.cells.length;
   }
 
-  add(row: string, keys: readonly string[]): void {
-    for (const key of keys) this.cells[this.cellCount++] = cellOf(key) + this.rows;
+  add(row: string, keys: Iterable<string>): void {
+    for (const key of keys) this.cells[this.cellCount++] = hashOf(key) * SLOTS + this.rows;
     this.rows++;
     this.text.push(row);
     this.chars += row.length;
@@ -85,52 +75,45 @@ export class SegmentWriter {
     this.chars = 0;
   }
 
-  /** The place is part of the encryption, so blocks are packed together but sealed one by one. */
+  /** Blocks are packed together but sealed one by one, because their place is part of the encryption. */
   async flush(): Promise<void> {
     const texts = this.waiting;
     this.waiting = [];
     const encoder = new TextEncoder();
     const packed = await Promise.all(texts.map((t) => through(encoder.encode(t), new CompressionStream('deflate-raw'))));
-    for (const bytes of packed) {
-      this.directory.blocks.push(this.at);
-      await this.append(bytes);
-    }
+    for (const bytes of packed) this.directory.blocks.push(await this.file.append(bytes));
   }
 
-  private async append(bytes: Bytes): Promise<void> {
-    const sealed = await sealBytes(this.key, bytes, label(this.file, this.at));
-    this.write(sealed);
-    this.at += sealed.length;
-  }
-
-  async finish(headers: string[]): Promise<SegmentInfo> {
+  /** `cells` are for the run of this segment. They live in the buffer, so write them before the next segment. */
+  async finish(headers: string[]): Promise<{ info: SegmentInfo; cells: Float64Array }> {
     if (this.text.length > 0) this.endBlock();
     await this.flush();
-    this.directory.blocks.push(this.at);
+    this.directory.blocks.push(this.file.size);
     const table = this.cells.subarray(0, this.cellCount).sort();
-    for (let i = 0; i < table.length; i += PAGE_CELLS) {
-      const page = table.slice(i, i + PAGE_CELLS);
-      this.directory.pages.push(this.at);
-      this.directory.firstCells.push(page[0]);
-      await this.append(new Uint8Array(page.buffer as ArrayBuffer));
+    let kept = 0;
+    for (let start = 0; start < table.length; ) {
+      const hash = Math.floor(table[start] / SLOTS);
+      let end = start + 1;
+      while (end < table.length && table[end] < (hash + 1) * SLOTS) end++;
+      if (end - start > MAX_RARE) {
+        this.directory.common.push(hash);
+        this.directory.commonAt.push(await this.file.append(packSorted(table.subarray(start, end).map((c) => c - hash * SLOTS))));
+        table[kept++] = hash * SLOTS + COMMON;
+      } else {
+        table.copyWithin(kept, start, end);
+        kept += end - start;
+      }
+      start = end;
     }
-    this.directory.pages.push(this.at);
-    const directoryAt = this.at;
-    await this.append(await through(new TextEncoder().encode(JSON.stringify(this.directory)), new CompressionStream('deflate-raw')));
-    return { file: this.file, rows: this.rows, headers, directoryAt, size: this.at };
+    this.directory.commonAt.push(this.file.size);
+    const directoryAt = await this.file.append(
+      await through(new TextEncoder().encode(JSON.stringify(this.directory)), new CompressionStream('deflate-raw'))
+    );
+    return {
+      info: { file: this.file.name, rows: this.rows, headers, directoryAt, size: this.file.size },
+      cells: table.subarray(0, kept),
+    };
   }
-}
-
-/** Position of the last item that is not above the value, or -1. */
-function lastAtMost(sorted: ArrayLike<number>, value: number): number {
-  let low = 0;
-  let high = sorted.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (sorted[mid] <= value) low = mid + 1;
-    else high = mid;
-  }
-  return low - 1;
 }
 
 const BLOCKS_IN_MEMORY = 24;
@@ -146,31 +129,21 @@ export class SegmentReader {
   ) {}
 
   static async open(key: CryptoKey, info: SegmentInfo, blob: Blob): Promise<SegmentReader> {
-    const sealed = new Uint8Array(await blob.slice(info.directoryAt, info.size).arrayBuffer());
-    const packed = await openBytes(key, sealed, label(info.file, info.directoryAt));
+    const packed = await readSealed(key, blob, info.file, info.directoryAt, info.size);
     const text = new TextDecoder().decode(await through(packed, new DecompressionStream('deflate-raw')));
     return new SegmentReader(key, info, blob, JSON.parse(text) as Directory);
   }
 
-  private async read(from: number, to: number): Promise<Bytes> {
-    const sealed = new Uint8Array(await this.blob.slice(from, to).arrayBuffer());
-    return openBytes(this.key, sealed, label(this.info.file, from));
+  private read(from: number, to: number): Promise<Bytes> {
+    return readSealed(this.key, this.blob, this.info.file, from, to);
   }
 
-  /** Rows that may have the key, at most `max`: compare the row itself. */
-  async rowsWith(key: string, max: number): Promise<number[]> {
-    const start = cellOf(key);
-    const { pages, firstCells } = this.directory;
-    const rows: number[] = [];
-    // A cell equal to the start can already stand at the end of the page before.
-    for (let page = Math.max(0, lastAtMost(firstCells, start - 1)); firstCells[page] < start + ROWS; page++) {
-      const cells = new Float64Array((await this.read(pages[page], pages[page + 1])).buffer);
-      for (let i = lastAtMost(cells, start - 1) + 1; i < cells.length && cells[i] < start + ROWS; i++) {
-        rows.push(cells[i] - start);
-        if (rows.length >= max) return rows;
-      }
-    }
-    return rows;
+  /** All rows of a word that the index marks as common here. */
+  async commonRows(key: string): Promise<ArrayLike<number>> {
+    const { common, commonAt } = this.directory;
+    const hash = hashOf(key);
+    const at = lastAtMost(common, hash);
+    return common[at] === hash ? unpackSorted(await this.read(commonAt[at], commonAt[at + 1])) : [];
   }
 
   async row(row: number): Promise<string[] | undefined> {

@@ -29,7 +29,10 @@ const MAX_ROWS = 100;
 type ResultTab = 'entities' | 'cases' | 'archive';
 
 function Highlighted({ text, query }: { text: string; query: string }) {
-  const parts = highlightQuery(text, query);
+  // The whole question where it stands as it is, otherwise its first word that is here.
+  const norm = normalizeText(text);
+  const hit = [query, ...query.trim().split(/\s+/)].find((q) => norm.includes(normalizeText(q))) ?? query;
+  const parts = highlightQuery(text, hit);
   return (
     <>
       {parts.map((part, i) =>
@@ -96,7 +99,11 @@ function whereFound(entity: Entity, query: string, preset?: WorkspacePreset): { 
     });
   });
 
-  const hit = checks.find(([, val]) => normalizeText(val).includes(norm));
+  const words = norm.split(/\s+/);
+  const hit =
+    checks.find(([, val]) => normalizeText(val).includes(norm)) ??
+    // The words can stand in different fields. The name is on screen already, so show another one.
+    checks.slice(1).find(([, val]) => words.some((w) => normalizeText(val).includes(w)));
   return { matchedIn: hit?.[0] ?? '', snippet: hit?.[1] ?? '' };
 }
 
@@ -224,6 +231,8 @@ export function GlobalSearch({
   }, [deferredQuery, cases, archivedSnapshots]);
   const results = { entities: matchedEntities, ...otherResults };
 
+  // The large databases stop at the first page of results.
+  const more = (foundLarge?.length ?? 0) >= MAX_ROWS ? '+' : '';
   const totalCount = results.entities.length + results.cases.length + results.archive.length;
 
   useEffect(() => {
@@ -347,7 +356,7 @@ export function GlobalSearch({
                   }`}
                 >
                   <User size={13} />
-                  مطابقات الأشخاص ({results.entities.length})
+                  مطابقات الأشخاص ({results.entities.length}{more})
                 </button>
                 <button
                   type="button"
@@ -404,7 +413,11 @@ export function GlobalSearch({
                                 <Highlighted text={entity.core.name} query={query} />
                               </div>
                               <div className="text-xs text-slate-500 truncate mt-0.5">
-                                {matchedIn}: <Highlighted text={snippet} query={query} />
+                                {matchedIn && (
+                                  <>
+                                    {matchedIn}: <Highlighted text={snippet} query={query} />
+                                  </>
+                                )}
                               </div>
                             </div>
                             <span className="text-[11px] text-[#9a732f] whitespace-nowrap shrink-0">
@@ -468,7 +481,7 @@ export function GlobalSearch({
                     ))}
                   </ul>
                 )}
-                {results[activeTab].length > MAX_ROWS && (
+                {(results[activeTab].length > MAX_ROWS || (more && activeTab === 'entities')) && (
                   <p className="py-3 text-center text-xs text-slate-500">
                     تظهر أول {MAX_ROWS} نتيجة. أضف كلمة لتضييق البحث.
                   </p>
@@ -476,7 +489,7 @@ export function GlobalSearch({
               </div>
               <div className="px-3 py-2 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between text-[11px] text-slate-500">
                 <span>اضغط Enter لحفظ البحث في السجل</span>
-                <span className="tabular-nums">{totalCount} نتيجة إجمالية</span>
+                <span className="tabular-nums">{totalCount}{more} نتيجة إجمالية</span>
               </div>
             </div>
           )}

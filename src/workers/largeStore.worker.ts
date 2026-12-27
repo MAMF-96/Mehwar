@@ -1,22 +1,28 @@
 // Turns the text of a very large file into the encrypted files of a large database.
 import { parseDelimitedLine } from '../utils/delimited';
 import { createReaderFor, RecordReader } from '../utils/records';
-import { rowKeys } from '../utils/largeStore';
+import { countWords, rowKeys } from '../utils/largeStore';
 import { FieldKind, fieldKind } from '../utils/fields';
-import { CELL_END, ROW_END, SegmentInfo, SegmentWriter } from '../utils/segment';
+import { CELL_END, MAX_CELLS, ROW_END, SegmentInfo, SegmentWriter } from '../utils/segment';
+import { Bytes, IndexFile, mergeRuns, RunInfo, SealedFile, writeRun } from '../utils/termIndex';
+import { WordCounter } from '../utils/words';
 
 export type BuildMessage =
   | { type: 'start'; key: CryptoKey; folder: string; name: string; ext: string; headers?: string[]; delimiter?: string }
   /** Whole records, one per line or, when lines can be inside a record, divided by ROW_END. Without headers: any text. */
   | { type: 'text'; text: string; divider: string }
   | { type: 'end' }
-  /** The last file, after the page has joined what all workers made */
-  | { type: 'manifest'; name: string; bytes: Uint8Array<ArrayBuffer> };
+  /** After all workers are done: a share of the index, from the runs of all of them */
+  | { type: 'merge'; runs: RunInfo[]; from: number; to: number }
+  | { type: 'save'; name: string; bytes: Bytes };
 
 export type BuildReply =
-  | { type: 'read'; rows: number }
-  | { type: 'sealed' }
-  | { type: 'done'; segments: SegmentInfo[] }
+  /** `bytes`: disk space needed so far, with room for the merge */
+  | { type: 'read'; rows: number; bytes: number }
+  | { type: 'done'; segments: SegmentInfo[]; runs: RunInfo[]; words: Array<[string, number]> }
+  | { type: 'part' }
+  | { type: 'merged'; index: IndexFile }
+  | { type: 'saved' }
   | { type: 'error'; error: string };
 
 // Only workers have it, so TypeScript's list for pages does not.
@@ -39,12 +45,14 @@ let headers: string[] = [];
 let kinds: Array<FieldKind | undefined> = [];
 let positions = new Map<string, number>();
 let folder: FileSystemDirectoryHandle;
-let file: SyncFile | undefined;
 let writer: SegmentWriter | undefined;
 let reader: RecordReader | undefined;
 let buffer: Float64Array | undefined;
 const segments: SegmentInfo[] = [];
+const runs: RunInfo[] = [];
+const words = new WordCounter();
 let read = 0;
+let bytes = 0;
 
 function setHeaders(names: string[]) {
   headers = names;
@@ -62,29 +70,36 @@ function writeAll(to: SyncFile, bytes: Uint8Array, at: number): void {
   if (to.write(bytes, { at }) !== bytes.length) throw new Error(DISK_FULL);
 }
 
-async function openSegment(): Promise<void> {
-  const name = `${job.name}-${segments.length}`;
+async function openSealed(name: string): Promise<{ sealed: SealedFile; close: () => void }> {
   const sync = await createFile(name);
-  file = sync;
-  let at = 0;
-  buffer ??= new Float64Array(2 ** 24);
-  writer = new SegmentWriter(
-    job.key,
-    `${job.folder}/${name}`,
-    (bytes) => {
-      writeAll(sync, bytes, at);
-      at += bytes.length;
-    },
-    buffer
-  );
+  const sealed: SealedFile = new SealedFile(job.key, `${job.folder}/${name}`, (b) => writeAll(sync, b, sealed.size));
+  const close = () => {
+    sync.flush();
+    sync.close();
+  };
+  return { sealed, close };
+}
+
+let closeFile = () => {};
+
+async function openSegment(): Promise<void> {
+  const { sealed, close } = await openSealed(`${job.name}-${segments.length}`);
+  closeFile = close;
+  buffer ??= new Float64Array(MAX_CELLS);
+  writer = new SegmentWriter(sealed, buffer);
 }
 
 async function closeSegment(): Promise<void> {
-  if (!writer || !file) return;
-  if (writer.rows > 0) segments.push(await writer.finish(headers));
-  file.flush();
-  file.close();
-  writer = file = undefined;
+  if (!writer) return;
+  const { info, cells } = await writer.finish(headers);
+  closeFile();
+  const { sealed, close } = await openSealed(`run-${job.name}-${segments.length}`);
+  runs.push(await writeRun(cells, sealed));
+  close();
+  segments.push(info);
+  // The merged index is about as large as the runs, and both exist until it is finished.
+  bytes += info.size + 2 * sealed.size;
+  writer = undefined;
 }
 
 // Rows wait here while a new file is opened, because the readers cannot wait.
@@ -97,7 +112,8 @@ async function store(): Promise<void> {
     if (!cells.some(Boolean)) continue;
     while (cells.length > headers.length) setHeaders([...headers, `عمود_${headers.length + 1}`]);
     const keys = rowKeys(cells, kinds);
-    if (!writer?.hasRoom(keys.length)) {
+    countWords(keys, words);
+    if (!writer?.hasRoom(keys.size)) {
       await closeSegment();
       await openSegment();
     }
@@ -131,12 +147,22 @@ async function handle(msg: BuildMessage): Promise<void> {
     folder = await (await root.getDirectoryHandle('large')).getDirectoryHandle(msg.folder);
     return;
   }
-  if (msg.type === 'manifest') {
-    const manifest = await createFile(msg.name);
-    writeAll(manifest, msg.bytes, 0);
-    manifest.flush();
-    manifest.close();
-    ctx.postMessage({ type: 'sealed' });
+  if (msg.type === 'save') {
+    const saved = await createFile(msg.name);
+    writeAll(saved, msg.bytes, 0);
+    saved.flush();
+    saved.close();
+    ctx.postMessage({ type: 'saved' });
+    return;
+  }
+  if (msg.type === 'merge') {
+    const all = await Promise.all(
+      msg.runs.map(async (info) => ({ info, blob: await (await folder.getFileHandle(info.file.split('/')[1])).getFile() }))
+    );
+    const { sealed, close } = await openSealed(`index-${job.name}`);
+    const index = await mergeRuns(job.key, all, msg, sealed, () => ctx.postMessage({ type: 'part' }));
+    close();
+    ctx.postMessage({ type: 'merged', index });
     return;
   }
   if (msg.type === 'text') {
@@ -147,13 +173,14 @@ async function handle(msg: BuildMessage): Promise<void> {
       }
     }
     await store();
-    ctx.postMessage({ type: 'read', rows: read });
+    ctx.postMessage({ type: 'read', rows: read, bytes });
     return;
   }
   reader?.end();
   await store();
   await closeSegment();
-  ctx.postMessage({ type: 'done', segments });
+  buffer = undefined; // Its 128 MB are needed for the merge.
+  ctx.postMessage({ type: 'done', segments, runs, words: words.result() });
 }
 
 let last = Promise.resolve();

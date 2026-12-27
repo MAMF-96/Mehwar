@@ -28,7 +28,7 @@ export function LargeStoresPanel({ stores, unreadable, building, onCancel, onDel
         القواعد الكبيرة على هذا الجهاز
       </h2>
       <p className="text-xs text-slate-500">
-        تبقى مشفرة على القرص ولا تُحمّل في الذاكرة. ابحث بأول كلمتين من الاسم أو أكثر، أو برقم كامل، وسيُجلب الشخص مع عائلته إلى الخريطة.
+        تبقى مشفرة على القرص ولا تُحمّل في الذاكرة. ابحث بأي كلمات من أي عمود وبأي ترتيب، أو برقم كامل. تُكمَل الكلمة الأخيرة وتُصحَّح الأخطاء الإملائية البسيطة، ويُجلب من تختاره مع عائلته إلى الخريطة.
         النسخة الاحتياطية لا تشملها: احتفظ بالملف الأصلي.
       </p>
       {building && (
@@ -54,6 +54,9 @@ export function LargeStoresPanel({ stores, unreadable, building, onCancel, onDel
               <span className="text-xs text-slate-500 tabular-nums">
                 {s.bytes === null ? 'أُنشئت قبل إعداد البرنامج من جديد' : `${number(s.rows)} صف · ${gigabytes(s.bytes)}`}
               </span>
+              {'index' in s || s.bytes === null || (
+                <span className="text-xs text-rose-700 block">من إصدار سابق ولا يشملها البحث. استورد ملفها من جديد ثم احذف هذه النسخة.</span>
+              )}
             </span>
             <button
               type="button"

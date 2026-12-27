@@ -1,18 +1,14 @@
+const LETTERS: Record<string, string> = { أ: 'ا', إ: 'ا', آ: 'ا', ٱ: 'ا', ة: 'ه', ى: 'ي', ؤ: 'و', ئ: 'ي' };
+
 /**
  * Normalize Arabic text for forgiving search matching across hamza variants,
- * taa marbuta, and alef maqsura.
+ * taa marbuta, and alef maqsura. In one pass, because imports call it for every cell.
  */
 export function normalizeText(input: string): string {
   return (input || '')
     .toLowerCase()
     .trim()
-    .replace(/[\u064B-\u065F\u0670]/g, '') // remove tashkeel
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي')
-    .replace(/ؤ/g, 'و')
-    .replace(/ئ/g, 'ي')
-    .replace(/[٠-٩۰-۹]/g, (d) => String(d.charCodeAt(0) & 15));
+    .replace(/[\u064B-\u065F\u0670أإآٱةىؤئ٠-٩۰-۹]/g, (c) => LETTERS[c] ?? (/[٠-٩۰-۹]/.test(c) ? String(c.charCodeAt(0) & 15) : ''));
 }
 
 /** Strip separators so "010-0112 2489" and "٠١٠٠١١٢٢٤٨٩" compare equal. */
